@@ -162,9 +162,11 @@ async def start_renewal(tenant_id: str, package_code: str, billing_cycle: str = 
     # ο πελάτης βλέπει πρώτα την ανάλυση και επιβεβαιώνει (το coupon αφορά μόνο το πακέτο)
     sub = await db["subscriptions"].find_one({"tenant_id": tenant_id}) or {"tenant_id": tenant_id}
     extras = await recurring_extras(db, sub, pkg, yearly)
-    if _nf > 1:        # δίκτυο: πακέτο και ό,τι επαναλαμβάνεται × πλήθος φαρμακείων
+    if _nf > 1:        # δίκτυο: πακέτο και ό,τι επαναλαμβάνεται × πλήθος· θέσεις = άθροισμα ΚΑΘΕ φαρμακείου
+        _seat_total, _ = await network_service.seats_cost(db, sub, pkg, yearly)
         amount *= _nf
-        extras = {**extras, **{k: extras[k] * _nf for k in ("addons", "retention", "seats", "sla", "total")}}
+        extras = {**extras, **{k: extras[k] * _nf for k in ("addons", "retention", "sla")}, "seats": _seat_total}
+        extras["total"] = extras["addons"] + extras["retention"] + extras["sla"] + extras["seats"]
     if amount + extras["total"] <= 0:
         return {"ok": False, "error": "nothing_to_pay"}     # η προσφορά ανοίγει μόνη της την περίοδο
     # καθαρό → χρεώσιμο ΜΕ ΦΠΑ (αν οι τιμές είναι καθαρές)
@@ -345,11 +347,16 @@ async def next_charge(db, sub: dict) -> dict:
     base = package_price(sub, pkg, "yearly" if yearly else "monthly", _aware(sub.get("current_period_end") or _now()))
     lines = [{"kind": "package", "label": f"Πακέτο {(pkg or {}).get('name') or sub.get('plan_name') or sub.get('plan') or ''}"
               f" ({'ετήσια' if yearly else 'μηνιαία'})", "amount": base}] + ex["lines"]
-    from app.services.network_service import count as _net_count
+    from app.services.network_service import count as _net_count, recurring_net, seats_cost
     nf = _net_count(sub)
-    if nf > 1:          # δίκτυο: κάθε γραμμή × πλήθος φαρμακείων
-        lines = [{**ln, "label": f"{ln['label']} × {nf} φαρμακεία", "amount": ln["amount"] * nf} for ln in lines]
-    net = (base + ex["total"]) * nf
+    if nf > 1:          # δίκτυο: κάθε γραμμή × πλήθος φαρμακείων· οι θέσεις = άθροισμα ΚΑΘΕ φαρμακείου
+        seat_total, seat_rows = await seats_cost(db, sub, pkg, yearly)
+        lines = [{**ln, "label": f"{ln['label']} × {nf} φαρμακεία", "amount": ln["amount"] * nf}
+                 for ln in lines if ln.get("kind") != "seats"]
+        if seat_total:
+            lines.append({"kind": "seats", "label": f"Επιπλέον χρήστες δικτύου: {sum(r['extra'] for r in seat_rows)}",
+                          "amount": seat_total})
+    net = await recurring_net(db, sub, pkg, yearly, base, ex)
     country = ((await db["tenants"].find_one({"_id": sub.get("tenant_id")}, {"country": 1})) or {}).get("country")
     gross = 0 if sub.get("complimentary") else gross_from_price(net, includes_vat(pkg, sub), country)
     return {"lines": lines, "net": net, "vat": max(0, gross - net) if gross else 0, "gross": gross,
@@ -688,6 +695,8 @@ async def bill_due() -> dict:
     # και άνοιγμα περιόδου χωρίς χρέωση όπου δεν υπάρχει τίποτα να πληρωθεί (promotions.start_due_offers)
     from app.services import promotions
     await promotions.start_due_offers(now)
+    from app.services.network_service import apply_due_joins   # ένταξη σε δίκτυο ΠΡΙΝ χρεωθεί μόνο του
+    await apply_due_joins(db, now)
     charged = failed = suspended = 0
     cur = db["subscriptions"].find({"$and": [  # tenant-ok: beat χρεώσεων — όλες οι συνδρομές
         {"status": {"$in": ["trial", "trialing", "active"]}},
@@ -735,8 +744,8 @@ async def bill_due() -> dict:
             # το κλείδωμα τιμής έληξε → από εδώ και πέρα ο τιμοκατάλογος
             await db["subscriptions"].update_one({"tenant_id": tid}, {
                 "$set": {"price_per_pharmacy": _base}, "$unset": {"price_lock": ""}})
-        from app.services.network_service import count as _net_count
-        net_total = (_base + _ex["total"]) * _net_count(sub)     # δίκτυο: ΜΙΑ χρέωση για όλα τα φαρμακεία
+        from app.services.network_service import recurring_net   # δίκτυο: ΜΙΑ χρέωση για όλα τα φαρμακεία
+        net_total = await recurring_net(db, sub, _rpkg, sub.get("billing_cycle") == "yearly", _base, _ex)
         if net_total <= 0:
             continue
         from app.services import invoice_service
@@ -805,6 +814,8 @@ async def expire_overdue() -> dict:
     now = _now()
     from app.services import promotions          # δωρεάν/χορηγός χωρίς κάρτα: νέα περίοδος, όχι περιθώριο
     await promotions.start_due_offers(now)
+    from app.services.network_service import apply_due_joins   # ένταξη σε δίκτυο ΠΡΙΝ λήξει μόνο του
+    await apply_due_joins(db, now)
     trial_grace, active_grace = await _grace_cfg()
     # δωρεάν πελάτες δεν χρεώνονται & δεν λήγουν ποτέ (χαρακτηρισμένοι στη συνδρομή)
     no_card = {"revolut_customer_id": None, "viva_transaction_id": None,

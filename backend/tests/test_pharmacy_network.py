@@ -117,9 +117,7 @@ async def test_branch_has_no_own_billing_and_no_mrr(monkeypatch):
     db = await _db(monkeypatch)
     sub = {"network_head": "head", "price_per_pharmacy": 5900}
     assert bs.monthly_value(sub) == 0
-    assert ns.guard_self_service(sub) == "network_managed"
-    assert ns.guard_self_service({"network_count": 5}) == "network_managed"
-    assert ns.guard_self_service({"network_count": 1}) is None
+    assert ns.is_branch(sub) and not ns.is_branch({"network_count": 5})
     assert db is not None
 
 
@@ -322,3 +320,132 @@ async def test_network_addon_from_head_times_n_and_mirrored(monkeypatch):
     await db["tenants"].update_one({"_id": "solo"}, {"$unset": {"modules.coach": ""}})
     await ns.sync_branches(db, "solo")
     assert "coach" not in (await db["tenants"].find_one({"_id": b["tenant_id"]}))["modules"]
+
+
+# ── Φάση 3β: θέσεις χρηστών ΑΝΑ φαρμακείο ─────────────────────────────────────────────────────────────
+async def test_seats_per_pharmacy_billed_to_head(monkeypatch):
+    db = await _db(monkeypatch)
+    user, charged = await _single(db, monkeypatch, days_left=15)
+    import app.services.rbac_seed as rs
+    import app.services.seats_service as ss
+    monkeypatch.setattr(ss, "shared_db", lambda: db)
+
+    async def seed(tenant_id):
+        return None
+    monkeypatch.setattr(rs, "seed_rbac", seed)
+    import app.services.receipts as rc
+
+    async def quiet(*a, **k):
+        return None
+    monkeypatch.setattr(rc, "record", quiet)
+    import app.services.session_service as sess
+
+    async def live(tid):
+        return 0
+    monkeypatch.setattr(sess, "live_count", live)
+    await ns.expand(db, tenant_id="solo", user=user, add=2)               # 3 φαρμακεία
+    net = await db["pharmacy_networks"].find_one({"head_tenant_id": "solo"})
+    b = await ns.activate_slot(db, net=net, n=2, user=user, name="Υποκατάστημα")
+    bsub = await db["subscriptions"].find_one({"tenant_id": b["tenant_id"]})
+    assert bsub["seats"] == 3                                              # περιλαμβανόμενες του πακέτου
+    before = len(charged)
+    await ss.change_seats(b["tenant_id"], 5)                               # +2 ΜΟΝΟ σε αυτό το φαρμακείο
+    assert len(charged) == before + 1 and charged[-1] == round(round(2 * 300 * 15 / 30) * 1.24)
+    assert (await db["subscriptions"].find_one({"tenant_id": b["tenant_id"]}))["seats"] == 5
+    assert (await db["subscriptions"].find_one({"tenant_id": "solo"}))["seats"] == 3   # το κεντρικό ίδιο
+    await ns.sync_branches(db, "solo")
+    assert (await db["subscriptions"].find_one({"tenant_id": b["tenant_id"]}))["seats"] == 5   # ο καθρέφτης δεν τις πειράζει
+    head = await db["subscriptions"].find_one({"tenant_id": "solo"})
+    nc = await bs.next_charge(db, head)
+    assert nc["net"] == 3 * (5900 + 3000) + 2 * 300                        # N × (πακέτο+πρόσθετα) + θέσεις φαρμακείου
+    d = await inv.create_for_payment(tenant_id="solo", kind="renewal", gross_cents=nc["gross"],
+                                     payment={"transaction_id": "rn"})
+    seats_line = [ln for ln in d["lines"] if ln["item_key"] == "seats"][0]
+    assert seats_line["qty"] == 2.0 and seats_line["net"] == 600
+
+
+async def test_network_upgrade_times_n_and_branches_follow(monkeypatch):
+    db = await _db(monkeypatch)
+    user, _ = await _single(db, monkeypatch, days_left=15)
+    import app.services.plan_change_service as pcs
+    import app.services.rbac_seed as rs
+    monkeypatch.setattr(pcs, "shared_db", lambda: db)
+
+    async def seed(tenant_id):
+        return None
+    monkeypatch.setattr(rs, "seed_rbac", seed)
+    await db["packages"].insert_one({"_id": "adv", "name": "Advanced", "price_monthly": 8900,
+                                     "included_users": 6, "modules": ["x"]})
+    await ns.expand(db, tenant_id="solo", user=user, add=2)
+    net = await db["pharmacy_networks"].find_one({"head_tenant_id": "solo"})
+    b = await ns.activate_slot(db, net=net, n=2, user=user, name="Υποκατάστημα")
+    try:                                                                   # από υποκατάστημα: όχι
+        await pcs.request_change(b["tenant_id"], "adv", method="card")
+        raise AssertionError("expected network_managed")
+    except pcs.PlanChangeError as e:
+        assert str(e) == "network_managed"
+    # το «πληρώθηκε» αναβάθμισης: εκκρεμής αλλαγή όπως θα την άφηνε η πληρωμή
+    unit = round((8900 - 5900) * 15 / 30)
+    await db["subscriptions"].update_one({"tenant_id": "solo"}, {"$set": {"pending_change": {
+        "plan": "adv", "plan_name": "Advanced", "kind": "upgrade", "billing_cycle": "monthly",
+        "charge_amount": round(unit * 3 * 1.24), "unit_prorated_net": unit, "network_count": 3,
+        "method": "viva", "viva_transaction_id": "up1"}}})
+    import app.services.receipts as rc
+
+    async def quiet(*a, **k):
+        return None
+    monkeypatch.setattr(rc, "record", quiet)
+    assert (await pcs.apply_change("solo"))["ok"]
+    bsub = await db["subscriptions"].find_one({"tenant_id": b["tenant_id"]})
+    assert bsub["plan"] == "adv" and bsub["seats"] == 6                   # νέο πακέτο + χρήστες του σε ΟΛΑ
+    d = await db["invoices"].find_one({"tenant_id": "solo", "kind": "upgrade"})
+    assert d["lines"][0]["qty"] == 3.0 and d["lines"][0]["item_key"] == "pkg:adv:monthly"
+
+
+# ── Φάση 3γ: ένταξη υπάρχοντος · αφαίρεση ενεργού ───────────────────────────────────────────────────
+async def test_join_existing_pharmacy_at_its_period_end(monkeypatch):
+    db = await _db(monkeypatch)
+    user, charged = await _single(db, monkeypatch, days_left=15)
+    await ns.expand(db, tenant_id="solo", user=user, add=1)                     # δίκτυο 2
+    net = await db["pharmacy_networks"].find_one({"head_tenant_id": "solo"})
+    await db["tenants"].insert_one({"_id": "other", "name": "Ξεχωριστό", "company": {"afm": A2}})
+    await db["subscriptions"].insert_one({"tenant_id": "other", "plan": "pro", "status": "active", "seats": 4,
+                                          "viva_transaction_id": "own-card", "payment_status": "card_saved",
+                                          "current_period_end": NOW + timedelta(days=5)})
+    r = await ns.schedule_join(db, net=net, tenant_id="other")
+    assert r["effective_at"].date() == (NOW + timedelta(days=5)).date()       # στη ΔΙΚΗ του λήξη
+    assert await ns.apply_due_joins(db, NOW) == 0                              # όχι ακόμη
+    n_before = len(charged)
+    assert await ns.apply_due_joins(db, NOW + timedelta(days=6)) == 1
+    assert len(charged) == n_before + 1                                        # πληρώνει το κεντρικό, αναλογικά
+    osub = await db["subscriptions"].find_one({"tenant_id": "other"})
+    assert osub["network_head"] == "solo" and not osub.get("viva_transaction_id") and osub["seats"] == 4
+    assert (await db["subscriptions"].find_one({"tenant_id": "solo"}))["network_count"] == 3
+    u = await db["users"].find_one({"_id": user["_id"]})
+    assert "other" in u.get("tenant_ids", [])
+    try:
+        await ns.schedule_join(db, net=await db["pharmacy_networks"].find_one(), tenant_id="other")
+        raise AssertionError("expected already_in_network")
+    except ns.NetworkError as e:
+        assert str(e) == "already_in_network"
+
+
+async def test_remove_active_branch_at_renewal(monkeypatch):
+    db = await _db(monkeypatch)
+    user, _ = await _single(db, monkeypatch)
+    import app.services.rbac_seed as rs
+
+    async def seed(tenant_id):
+        return None
+    monkeypatch.setattr(rs, "seed_rbac", seed)
+    await ns.expand(db, tenant_id="solo", user=user, add=2)
+    net = await db["pharmacy_networks"].find_one({"head_tenant_id": "solo"})
+    b = await ns.activate_slot(db, net=net, n=2, user=user, name="Να φύγει")
+    await ns.schedule_remove(db, tenant_id="solo", user=user, branch_tid=b["tenant_id"])
+    assert (await db["subscriptions"].find_one({"tenant_id": b["tenant_id"]}))["network_head"] == "solo"  # ως την ανανέωση
+    assert await ns.apply_due_reduction(db, "solo")
+    bsub = await db["subscriptions"].find_one({"tenant_id": b["tenant_id"]})
+    assert bsub["status"] == "expired" and "network_head" not in bsub
+    assert (await db["subscriptions"].find_one({"tenant_id": "solo"}))["network_count"] == 2
+    u = await db["users"].find_one({"_id": user["_id"]})
+    assert b["tenant_id"] not in (u.get("tenant_ids") or [])

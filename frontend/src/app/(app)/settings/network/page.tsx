@@ -16,7 +16,7 @@ import { fmtDate } from "@/lib/formatters";
 type Declared = { afm?: string; name?: string; title?: string; address?: string; city?: string; postal_code?: string };
 type Slot = { n: number; tenant_id: string | null; status: string; name?: string | null; address?: string; afm?: string | null; declared?: Declared | null;
   hdika_connected: boolean; users: number; head: boolean };
-type Net = { id: string; count: number; active: number; afm_mode?: string; billing_mode?: string; pending_count?: number | null; slots: Slot[]; manage: boolean; member: boolean;
+type Net = { id: string; count: number; active: number; afm_mode?: string; billing_mode?: string; pending_count?: number | null; pending_removals?: string[]; slots: Slot[]; manage: boolean; member: boolean;
   plan_name?: string; billing_cycle?: string; current_period_end?: string; current_tenant_id?: string; head?: boolean };
 
 const inp = "w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-brand-500 focus:outline-none dark:border-slate-600 dark:bg-slate-800";
@@ -41,6 +41,14 @@ export default function NetworkPage() {
       appAlert(d === "slot_already_active" ? t("Η θέση έχει ήδη ενεργοποιηθεί.", "This slot is already active.")
         : t("Δεν έγινε η ενεργοποίηση. Δοκιμάστε ξανά.", "Activation failed. Please try again."));
     } finally { setBusy(""); }
+  }
+
+  // ενεργό φαρμακείο εκτός δικτύου ΑΠΟ ΤΗΝ ΑΝΑΝΕΩΣΗ (ως τότε είναι πληρωμένο) — ή αναίρεση
+  async function removeBranch(tid: string, remove: boolean) {
+    if (remove && !(await appConfirm(t("Το φαρμακείο θα βγει από το δίκτυο στην επόμενη ανανέωση: θα σταματήσει να χρεώνεται και θα κλειδώσει, όπως κάθε φαρμακείο που δεν ανανεώνεται. Συνέχεια;",
+      "The pharmacy will leave the network at the next renewal: it stops being billed and locks like any non-renewed pharmacy. Continue?"), { danger: true }))) return;
+    try { await api(`/network/branches/${tid}/${remove ? "remove" : "keep"}`, { method: "POST" }); await qc.invalidateQueries({ queryKey: ["network"] }); }
+    catch { appAlert(t("Δεν αποθηκεύτηκε.", "Not saved.")); }
   }
 
   // μπες στο φαρμακείο και πήγαινε κατευθείαν στη σελίδα που χρειάζεται (ΗΔΥΚΑ ή χρήστες)
@@ -132,6 +140,14 @@ export default function NetworkPage() {
                   <button type="button" disabled={!!busy} onClick={() => enter(s.tenant_id!, "/settings/users")} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-600 dark:text-slate-200">
                     <Users className="h-3.5 w-3.5" /> {t("Χρήστες", "Users")}
                   </button>
+                  <button type="button" disabled={!!busy} onClick={() => enter(s.tenant_id!, "/settings/billing")} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-600 dark:text-slate-200">
+                    {t("Θέσεις χρηστών", "User seats")}
+                  </button>
+                  {!s.head && net.current_tenant_id === net.slots[0]?.tenant_id && (
+                    (net.pending_removals || []).includes(s.tenant_id!)
+                      ? <button type="button" onClick={() => removeBranch(s.tenant_id!, false)} className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-800">{t("Φεύγει στην ανανέωση — Ακύρωση", "Leaves at renewal — Undo")}</button>
+                      : <button type="button" onClick={() => removeBranch(s.tenant_id!, true)} className="rounded-lg border border-rose-200 px-3 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50">{t("Αφαίρεση", "Remove")}</button>
+                  )}
                 </div>
               ) : open !== s.n ? (
                 <button type="button" onClick={() => { setOpen(s.n); const d = s.declared || {}; setForm({ name: d.title || d.name || "", address: d.address || "", city: d.city || "", postal_code: d.postal_code || "", phone: "" }); }} className="inline-flex items-center gap-1.5 rounded-lg bg-brand-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-800">

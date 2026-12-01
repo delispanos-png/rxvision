@@ -276,9 +276,15 @@ async def subscription_lines(db, tenant_id: str, gross_cents: int, rate: float, 
         else:
             return None                      # άγνωστο είδος χρέωσης → καλύτερα μονή γραμμή παρά λάθος
     if nf > 1:
+        from app.services.network_service import seats_cost
+        seat_total, seat_rows = await seats_cost(db, sub, pkg, yearly)
+        lines = [ln for ln in lines if ln["key"] != "seats"]       # θέσεις: ανά φαρμακείο, όχι × πλήθος
         for ln in lines:
             ln["qty"], ln["amount"] = ln["qty"] * nf, ln["amount"] * nf
         lines[0]["description"] += f" — δίκτυο {nf} φαρμακείων"
+        if seat_total:
+            lines.append({"key": "seats", "qty": sum(r["extra"] for r in seat_rows), "amount": seat_total,
+                          "description": f"Επιπλέον χρήστες RxVision στα φαρμακεία του δικτύου ({lbl})"})
     net, _vat = _split_gross(int(gross_cents), rate)
     subtotal = sum(ln["amount"] for ln in lines)
     disc = subtotal - net

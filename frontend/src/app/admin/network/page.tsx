@@ -172,10 +172,26 @@ export default function NetworkPage() {
    πληρώνει για όλα. Μόνο προβολή — οι αλλαγές γίνονται από τον owner (κονσόλα) ή από τη συνδρομή του κεντρικού. */
 type PNet = { id: string; head_tenant_id: string; head_name?: string; afm?: string; count: number; active: number;
   afm_mode: string; billing_mode: string; pending_count?: number | null; plan?: string; status?: string;
-  current_period_end?: string; converted_from_single?: boolean };
+  current_period_end?: string; converted_from_single?: boolean; pending_joins?: { tenant_id: string; at: string }[] };
 
 function PharmacyNetworks() {
   const q = useQuery({ queryKey: ["admin-pharmacy-networks"], queryFn: () => adminApi<{ items: PNet[] }>("/admin/pharmacy-networks") });
+  const qc = useQueryClient();
+  const [joinFor, setJoinFor] = useState<string | null>(null);
+  const [joinTid, setJoinTid] = useState("");
+  const [joinMsg, setJoinMsg] = useState("");
+  // Ένταξη φαρμακείου που γράφτηκε ΞΕΧΩΡΙΣΤΑ: ισχύει στη λήξη της δικής του περιόδου (χωρίς επιστροφή)
+  async function join(netId: string) {
+    setJoinMsg("");
+    try {
+      const r = await adminApi<{ effective_at: string }>(`/admin/pharmacy-networks/${netId}/join`, { method: "POST", body: JSON.stringify({ tenant_id: joinTid.trim() }) });
+      setJoinMsg(`✓ Θα ενταχθεί στις ${new Date(r.effective_at).toLocaleDateString("el-GR")}, στη λήξη της δικής του περιόδου.`);
+      setJoinTid(""); qc.invalidateQueries({ queryKey: ["admin-pharmacy-networks"] });
+    } catch (e) {
+      const d = (e as { problem?: { detail?: string } })?.problem?.detail;
+      setJoinMsg(d === "in_other_network" ? "Ανήκει ήδη σε άλλο δίκτυο." : d === "already_in_network" ? "Είναι ήδη στο δίκτυο." : d === "tenant_not_found" ? "Δεν βρέθηκε φαρμακείο με αυτό το id." : "Δεν έγινε η ένταξη.");
+    }
+  }
   const items = q.data?.items ?? [];
   if (!items.length) return null;
   const d = (iso?: string) => (iso ? new Date(iso).toLocaleDateString("el-GR") : "—");
@@ -187,7 +203,7 @@ function PharmacyNetworks() {
       <table className="w-full text-sm">
         <thead className="bg-slate-50 text-left text-xs text-slate-500">
           <tr><th className="px-4 py-2">Κεντρικό</th><th className="px-4 py-2">ΑΦΜ</th><th className="px-4 py-2">Φαρμακεία</th>
-            <th className="px-4 py-2">Τιμολόγηση</th><th className="px-4 py-2">Πακέτο / κατάσταση</th><th className="px-4 py-2">Ανανέωση</th></tr>
+            <th className="px-4 py-2">Τιμολόγηση</th><th className="px-4 py-2">Πακέτο / κατάσταση</th><th className="px-4 py-2">Ανανέωση</th><th className="px-4 py-2">Ένταξη</th></tr>
         </thead>
         <tbody>
           {items.map((n) => (
@@ -198,6 +214,16 @@ function PharmacyNetworks() {
               <td className="px-4 py-2 text-xs">{n.afm_mode === "different" ? "Διαφ. ΑΦΜ · " : "Ίδιο ΑΦΜ · "}{n.billing_mode === "per_pharmacy" ? "παραστατικό ανά φαρμακείο" : "ένα παραστατικό"}</td>
               <td className="px-4 py-2 text-xs">{n.plan || "—"} · {n.status || "—"}</td>
               <td className="px-4 py-2 text-xs">{d(n.current_period_end)}</td>
+              <td className="px-4 py-2 text-xs">
+                {(n.pending_joins || []).map((j) => <div key={j.tenant_id} className="text-amber-700">+ {j.tenant_id} ({d(j.at)})</div>)}
+                {joinFor === n.id ? (
+                  <div className="flex flex-wrap items-center gap-1">
+                    <input value={joinTid} onChange={(e) => setJoinTid(e.target.value)} placeholder="tenant id φαρμακείου" className="w-44 rounded border border-slate-300 px-2 py-1 text-xs" />
+                    <button type="button" disabled={!joinTid.trim()} onClick={() => join(n.id)} className="rounded bg-brand-700 px-2 py-1 text-xs font-semibold text-white disabled:opacity-50">Ένταξη</button>
+                    {joinMsg && <span className="text-[11px] text-slate-600">{joinMsg}</span>}
+                  </div>
+                ) : <button type="button" onClick={() => { setJoinFor(n.id); setJoinMsg(""); }} className="text-xs font-medium text-brand-700 hover:underline">+ Ένταξη υπάρχοντος</button>}
+              </td>
             </tr>
           ))}
         </tbody>

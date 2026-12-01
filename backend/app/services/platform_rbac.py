@@ -251,6 +251,7 @@ _ADMIN: dict[tuple[str, str], str] = {
     ("GET", "/tenants/{tenant_id}/wallet"): "tenants:read",
     ("POST", "/tenants/{tenant_id}/wallet/credit"): "tenants:wallet_credit",
     ("GET", "/pharmacy-networks"): "tenants:read",
+    ("POST", "/pharmacy-networks/{net_id}/join"): "tenants:edit",
     ("GET", "/network/users"): "tenants:read",
     ("PUT", "/network/users/{user_id}"): "tenants:edit",
     ("GET", "/pending-registrations"): "tenants:read",

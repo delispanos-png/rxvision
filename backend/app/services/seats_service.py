@@ -90,6 +90,8 @@ def _prorated_increase(delta: int, per_seat: int, sub: dict, yearly: bool) -> tu
     """(prorated_net_cents, remaining_days) για `delta` επιπλέον seats στο υπόλοιπο της περιόδου."""
     period_days = 365 if yearly else 30
     period_end = sub.get("current_period_end")
+    if period_end is not None and period_end.tzinfo is None:     # χωρίς ζώνη ώρας = UTC
+        period_end = period_end.replace(tzinfo=timezone.utc)
     remaining_days = max(0, (period_end - _now()).days) if period_end else period_days
     frac = min(1.0, max(0.0, remaining_days / period_days))
     return max(0, round(delta * per_seat * frac)), remaining_days
@@ -111,7 +113,9 @@ async def get_seats(tenant_id: str) -> dict:
         "per_seat_price_cents": _seat_price(pkg, sub, yearly),   # καθαρή, ανά κύκλο
         "billing_cycle": sub.get("billing_cycle", "monthly"),
         "currency": sub.get("currency", "EUR"),
-        "card_on_file": await billing_service.card_on_file(tenant_id),
+        # υποκατάστημα δικτύου: πληρώνει η κάρτα του ΚΕΝΤΡΙΚΟΥ
+        "card_on_file": await billing_service.card_on_file(sub.get("network_head") or tenant_id),
+        "network_branch": bool(sub.get("network_head")),
         "live_sessions": await session_service.live_count(tenant_id),
         "pending_decrease": ({"seats": pend.get("seats"), "effective_at": _iso(pend.get("effective_at"))}
                              if pend else None),
@@ -148,9 +152,11 @@ async def change_seats(tenant_id: str, new_seats: int) -> dict:
     sub, pkg = await _load(tenant_id)
     if not sub:
         raise SeatError("no_subscription")
-    from app.services.network_service import guard_self_service   # δίκτυο: αλλαγές μόνο κεντρικά
-    if guard_self_service(sub):
-        raise SeatError("network_managed")
+    # Δίκτυο (Φάση 3β): θέσεις ΑΝΑ φαρμακείο· πληρώνει η κάρτα του ΚΕΝΤΡΙΚΟΥ (network_service.seats_cost)
+    from app.services import network_service as _ns
+    payer_tid = sub.get("network_head") or tenant_id
+    payer_sub = (await db["subscriptions"].find_one({"tenant_id": payer_tid}) or sub) if payer_tid != tenant_id else sub
+    in_network = _ns.is_branch(sub) or _ns.count(sub) > 1
     yearly = sub.get("billing_cycle") == "yearly"
     included = _included(pkg)
     cur = int(sub.get("seats") or included)
@@ -172,7 +178,7 @@ async def change_seats(tenant_id: str, new_seats: int) -> dict:
     if new_seats > cur:
         # κάρτα απαιτείται ΜΟΝΟ όταν υπάρχει πραγματικό κόστος (per_seat>0)· π.χ. trial με δωρεάν
         # 2η άδεια (per_seat=0) δεν χρειάζεται κάρτα.
-        if per_seat > 0 and not await billing_service.card_on_file(tenant_id):
+        if per_seat > 0 and not await billing_service.card_on_file(payer_tid):
             raise CardRequired("seats")
         delta = new_seats - cur
         tenant = await db["tenants"].find_one({"_id": tenant_id}, {"country": 1}) or {}
@@ -180,22 +186,32 @@ async def change_seats(tenant_id: str, new_seats: int) -> dict:
         prorated_net, _ = _prorated_increase(delta, per_seat, sub, yearly)
         gross = gross_from_price(prorated_net, inc_vat, tenant.get("country"))
         if gross > 0:
-            res = await billing_service._charge_recurring(sub, gross, tenant_id)
+            res = await billing_service._charge_recurring(payer_sub, gross, payer_tid)
             if not res.get("ok"):
                 raise SeatError(f"charge_failed:{res.get('error', 'unknown')}")
             from app.services import receipts, invoice_service
             await receipts.record(
-                tenant_id, "extra", f"Επιπλέον χρήστες RxVision (+{delta}) — αναλογικά",
+                payer_tid, "extra", f"Επιπλέον χρήστες RxVision (+{delta}) — αναλογικά",
                 gross, method="card", provider=res.get("provider", "viva"),
                 provider_order_id=res.get("order_id"))
+            desc = (f"Επιπλέον {delta} {'χρήστης' if delta == 1 else 'χρήστες'} ταυτόχρονης σύνδεσης "
+                    f"RxVision (σύνολο {new_seats}) — αναλογική χρέωση έως τη λήξη της περιόδου "
+                    f"{invoice_service.fmt_d(sub.get('current_period_end'))}")
+            customer, suffix = None, ""
+            if in_network:
+                t = await db["tenants"].find_one({"_id": tenant_id}, {"name": 1}) or {}
+                desc += f" — φαρμακείο «{t.get('name') or tenant_id}»"
+                # ξεχωριστή τιμολόγηση ανά φαρμακείο → στο ΑΦΜ ΑΥΤΟΥ του φαρμακείου
+                for pt in (await _ns.invoice_parties(db, payer_tid)) or []:
+                    net_doc = await _ns.for_tenant(db, tenant_id)
+                    slot = next((x for x in (net_doc or {}).get("slots", []) if x.get("tenant_id") == tenant_id), None)
+                    if slot and pt["n"] == slot["n"] and not pt["head"]:
+                        customer, suffix = pt["customer"], f"#{pt['n']}"
             await invoice_service.create_for_payment(
-                tenant_id=tenant_id, kind="extra", gross_cents=gross,
-                description=(f"Επιπλέον {delta} {'χρήστης' if delta == 1 else 'χρήστες'} ταυτόχρονης σύνδεσης "
-                             f"RxVision (σύνολο {new_seats}) — αναλογική χρέωση έως τη λήξη της περιόδου "
-                             f"{invoice_service.fmt_d(sub.get('current_period_end'))}"),
+                tenant_id=payer_tid, kind="extra", gross_cents=gross, description=desc,
                 payment={"method": "card", "provider": res.get("provider", "viva"),
                          "transaction_id": res.get("order_id")},
-                item_key="seats")
+                item_key="seats", customer=customer, ref_suffix=suffix)
         # εφαρμογή seats ΤΩΡΑ + καθαρισμός τυχόν εκκρεμούς μείωσης (η αύξηση υπερισχύει)
         await db["subscriptions"].update_one({"tenant_id": tenant_id}, {
             "$set": {"seats": new_seats, "extra_users": max(0, new_seats - included),

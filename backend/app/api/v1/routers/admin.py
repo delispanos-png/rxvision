@@ -4417,8 +4417,29 @@ async def pharmacy_networks(_: PlatformContext = Depends(get_platform_admin)):
                     "pending_count": net.get("pending_count"), "plan": sub.get("plan"),
                     "status": sub.get("status"), "current_period_end": sub.get("current_period_end"),
                     "created_at": net.get("created_at"),
-                    "converted_from_single": bool(net.get("converted_from_single"))})
+                    "converted_from_single": bool(net.get("converted_from_single")),
+                    "pending_joins": [{"tenant_id": j.get("tenant_id"), "at": j.get("at")}
+                                      for j in net.get("pending_joins") or []]})
     return {"items": jsonsafe(out)}
+
+
+class NetworkJoinIn(BaseModel):
+    tenant_id: str
+
+
+@router.post("/pharmacy-networks/{net_id}/join")
+async def pharmacy_network_join(net_id: str, body: NetworkJoinIn, ctx: PlatformContext = Depends(get_platform_admin)):
+    """Ένταξη φαρμακείου που γράφτηκε ΞΕΧΩΡΙΣΤΑ σε δίκτυο: ισχύει στη λήξη της δικής του πληρωμένης
+    περιόδου (καμία επιστροφή)· από εκεί το πληρώνει το κεντρικό (network_service.apply_due_joins)."""
+    from app.services import network_service as ns
+    db = shared_db()
+    net = await db["pharmacy_networks"].find_one({"_id": net_id})
+    if not net:
+        raise HTTPException(http_status.HTTP_404_NOT_FOUND, "network_not_found")
+    try:
+        return jsonsafe(await ns.schedule_join(db, net=net, tenant_id=body.tenant_id, by=getattr(ctx, "email", None)))
+    except ns.NetworkError as exc:
+        raise HTTPException(http_status.HTTP_409_CONFLICT, str(exc))
 
 
 @router.put("/network/users/{user_id}")

@@ -128,3 +128,22 @@ async def reduce(body: ReduceIn, ctx: TenantContext = Depends(require("billing:m
                                         new_count=body.count)
     except ns.NetworkError as exc:
         raise _err(exc)
+
+
+@router.post("/branches/{branch_tid}/remove")
+async def remove_branch(branch_tid: str, ctx: TenantContext = Depends(require("billing:manage"))):
+    """Ενεργό φαρμακείο εκτός δικτύου ΑΠΟ ΤΗΝ ΕΠΟΜΕΝΗ ΑΝΑΝΕΩΣΗ (ως τότε είναι πληρωμένο)."""
+    try:
+        return await ns.schedule_remove(shared_db(), tenant_id=ctx.tenant_id, user=await _user(ctx),
+                                        branch_tid=branch_tid)
+    except ns.NetworkError as exc:
+        raise _err(exc)
+
+
+@router.post("/branches/{branch_tid}/keep")
+async def keep_branch(branch_tid: str, ctx: TenantContext = Depends(require("billing:manage"))):
+    try:
+        return await ns.cancel_remove(shared_db(), tenant_id=ctx.tenant_id, user=await _user(ctx),
+                                      branch_tid=branch_tid)
+    except ns.NetworkError as exc:
+        raise _err(exc)

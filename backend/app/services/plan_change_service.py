@@ -78,8 +78,8 @@ async def _guard_target(sub: dict, plan: str) -> dict:
         raise PlanChangeError("trial_not_selectable")   # δωρεάν δοκιμή — όχι επιλέξιμο πακέτο
     if plan == sub.get("plan"):
         raise PlanChangeError("already_on_plan")
-    from app.services.network_service import guard_self_service   # δίκτυο: ένα πακέτο για όλα (Φάση 1)
-    if guard_self_service(sub):
+    from app.services.network_service import is_branch   # δίκτυο: ένα πακέτο για όλα — αλλάζει ΜΟΝΟ από το κεντρικό
+    if is_branch(sub):
         raise PlanChangeError("network_managed")
     from app.services import promotions
     if promotions.offer_lock_blocks(sub, plan):
@@ -119,11 +119,16 @@ async def request_change(tenant_id: str, plan: str, *, method: str | None = None
     remaining_frac = min(1.0, max(0.0, remaining_days / period_days))
     # καθαρή διαφορά (νέο − τρέχον) × αναλογία υπολοίπου· ό,τι πλήρωσε ήδη πιστώνεται
     prorated_net = max(0, round((new_price - int(c["current_price"] or 0)) * remaining_frac))
+    from app.services.network_service import count as _nc   # δίκτυο: η διαφορά για ΚΑΘΕ φαρμακείο
+    nf = _nc(sub)
+    unit_prorated = prorated_net
+    prorated_net *= nf
     charge_base = prorated_net if kind == "upgrade" else new_price
     charge_amount = gross_from_price(charge_base, bool(pkg.get("price_includes_vat")), tenant.get("country"))
     base = {"plan": plan, "plan_name": plan_name, "kind": kind, "billing_cycle": cycle,
             "new_price": new_price, "charge_amount": charge_amount, "prorated": kind == "upgrade",
-            "remaining_days": remaining_days, "requested_at": now, "requested_by": by_email}
+            "remaining_days": remaining_days, "requested_at": now, "requested_by": by_email,
+            "network_count": nf, "unit_prorated_net": unit_prorated}
 
     # ── DOWNGRADE — schedule at period end / yearly renewal, no payment ──
     if kind == "downgrade":
@@ -292,6 +297,15 @@ async def apply_change(tenant_id: str, *, source: str = "system") -> dict:
                                          {"$set": upd, "$unset": {"pending_change": "", "price_lock": ""}})
     from app.services import addon_service   # επιπλέον χρεώσεις/MRR με τις ΝΕΕΣ θέσεις & πακέτο
     await addon_service._recompute_total(tenant_id)
+    from app.services import network_service as _ns
+    nf = _ns.count(sub)
+    if nf > 1:
+        # δίκτυο: ΚΑΘΕ φαρμακείο στο νέο πακέτο (καθρέφτης) + οι χρήστες του τουλάχιστον όσοι περιλαμβάνει
+        prev = await _pkg(sub.get("plan")) if sub.get("plan") else None
+        async for b in db["subscriptions"].find({"network_head": tenant_id}, {"tenant_id": 1, "seats": 1}):
+            await db["subscriptions"].update_one({"tenant_id": b["tenant_id"]}, {"$set": {
+                "seats": seats_for_package(pkg, current=b.get("seats"), prev_pkg=prev)}})
+        await _ns.sync_branches(db, tenant_id)
     # ΜΟΝΙΜΟ ΙΣΤΟΡΙΚΟ: το `last_plan_change` κρατά μόνο την τελευταία αλλαγή και χάνεται στην
     # επόμενη. Χωρίς αυτό δεν μπορείς να απαντήσεις «ποιοι άλλαξαν πακέτο φέτος και προς τα πού».
     old_price = int(sub.get("price_per_pharmacy", 0) or 0)
@@ -317,13 +331,32 @@ async def apply_change(tenant_id: str, *, source: str = "system") -> dict:
                               f"Αναβάθμιση σε {pend.get('plan_name') or pend['plan']}",
                               _charged, method=method, provider=provider, provider_order_id=paid_ref)
         from app.services import invoice_service
-        await invoice_service.create_for_payment(
-            tenant_id=tenant_id, kind="upgrade", gross_cents=_charged,
-            description=(f"Αναβάθμιση πακέτου RxVision σε «{pend.get('plan_name') or pend['plan']}» "
-                         f"({invoice_service.cycle_el(pend.get('billing_cycle') or sub.get('billing_cycle'))}) — "
-                         f"αναλογική διαφορά τιμής έως τη λήξη της περιόδου "
-                         f"{invoice_service.fmt_d(sub.get('current_period_end'))}"),
-            payment={"method": method, "provider": provider, "transaction_id": paid_ref})
+        _desc = (f"Αναβάθμιση πακέτου RxVision σε «{pend.get('plan_name') or pend['plan']}» "
+                 f"({invoice_service.cycle_el(pend.get('billing_cycle') or sub.get('billing_cycle'))}) — "
+                 f"αναλογική διαφορά τιμής έως τη λήξη της περιόδου "
+                 f"{invoice_service.fmt_d(sub.get('current_period_end'))}")
+        _pay = {"method": method, "provider": provider, "transaction_id": paid_ref}
+        if nf <= 1:
+            await invoice_service.create_for_payment(tenant_id=tenant_id, kind="upgrade", gross_cents=_charged,
+                                                     description=_desc, payment=_pay)
+        else:
+            # δίκτυο: ποσότητα = φαρμακεία ([[rule-invoice-shows-everything]])· ή ένα ανά φαρμακείο στο ΑΦΜ του
+            _cyc = pend.get("billing_cycle") or sub.get("billing_cycle") or "monthly"
+            _line = {"key": f"pkg:{pend['plan']}:{_cyc}", "unit": int(pend.get("unit_prorated_net") or 0),
+                     "description": f"Αναβάθμιση σε «{pend.get('plan_name') or pend['plan']}» — αναλογική διαφορά"}
+            parties = await _ns.invoice_parties(db, tenant_id)
+            if parties:
+                share, rest = divmod(_charged, len(parties))
+                for pt in parties:
+                    await invoice_service.create_for_payment(
+                        tenant_id=tenant_id, kind="upgrade", gross_cents=share + (rest if pt["head"] else 0),
+                        description=_desc + (f" — φαρμακείο «{pt['label']}»" if pt.get("label") else ""),
+                        payment=_pay, customer=pt["customer"], ref_suffix=f"#{pt['n']}",
+                        lines=[{**_line, "qty": 1}])
+            else:
+                await invoice_service.create_for_payment(
+                    tenant_id=tenant_id, kind="upgrade", gross_cents=_charged,
+                    description=f"{_desc} — δίκτυο {nf} φαρμακείων", payment=_pay, lines=[{**_line, "qty": nf}])
     return {"ok": True, "plan": pend["plan"], "kind": pend.get("kind")}
 
 

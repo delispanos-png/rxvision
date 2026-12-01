@@ -925,7 +925,9 @@ export const HELP: Record<string, Help> = {
       "Αλλάζεις φαρμακείο όποτε θέλεις από τον επιλογέα πάνω δεξιά.",
       "Περισσότερα φαρμακεία: «Προσθήκη φαρμακείων» — βλέπεις το ποσό πριν πληρώσεις (αναλογικά μέχρι την ανανέωση).",
       "Λιγότερα: ισχύει από την ανανέωση, μόνο για θέσεις που δεν ενεργοποίησες.",
-      "Πρόσθετα: από το κεντρικό φαρμακείο, για όλα τα φαρμακεία μαζί.",
+      "Πρόσθετα και πακέτο: από το κεντρικό φαρμακείο, για όλα τα φαρμακεία μαζί.",
+      "Χρήστες: ανά φαρμακείο — «Θέσεις χρηστών» δίπλα του· χρεώνεται η κάρτα του κεντρικού.",
+      "Ενεργό φαρμακείο εκτός δικτύου: «Αφαίρεση» — ισχύει στην ανανέωση και αναιρείται μέχρι τότε.",
     ],
     how_en: [
       "Press “Activate” on an empty slot and enter the pharmacy's name and address.",
@@ -934,7 +936,9 @@ export const HELP: Record<string, Help> = {
       "Switch pharmacy any time from the selector at the top right.",
       "More pharmacies: “Add pharmacies” — you see the amount before paying (pro-rata until renewal).",
       "Fewer: applies from renewal, only for slots you have not activated.",
-      "Add-ons: from the head pharmacy, for all pharmacies together.",
+      "Add-ons and package: from the head pharmacy, for all pharmacies together.",
+      "Users: per pharmacy — “User seats” next to it; billed to the head pharmacy's card.",
+      "Active pharmacy out of the network: “Remove” — applies at renewal and can be undone until then.",
     ],
   },
   "/settings/api-keys": {
