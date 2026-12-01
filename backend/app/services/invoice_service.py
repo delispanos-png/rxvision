@@ -219,6 +219,99 @@ async def reverify_card_invoices(db, *, only_unverified: bool = False) -> list[d
     return bad
 
 
+def line_mtrl(mm: dict, key: str | None) -> str | None:
+    """MTRL ενός είδους από την αντιστοίχιση SoftOne. Παλιά κλειδιά χωρίς κύκλο ισχύουν ΜΟΝΟ ως μηνιαία·
+    αλλιώς το Γενικό είδος (default)."""
+    if not key:
+        return mm.get("default") or None
+    base, _, cyc = key.rpartition(":")
+    return (mm.get(key) or (mm.get(base) if cyc == "monthly" and base else None)
+            or mm.get("default") or None)
+
+
+async def subscription_lines(db, tenant_id: str, gross_cents: int, rate: float, mm: dict,
+                             at: datetime | None = None) -> dict | None:
+    """ΚΑΝΟΝΑΣ ΙΔΙΟΚΤΗΤΗ (01/12/2026): ό,τι αγόρασε ο πελάτης φαίνεται ΣΩΣΤΑ στο τιμολόγιο — μία γραμμή
+    ανά είδος (πακέτο, κάθε πρόσθετο, επέκταση διατήρησης, επιπλέον χρήστες, SLA), καθεμία με το δικό της
+    είδος SoftOne. Πριν: ΜΙΑ γραμμή «Συνδρομή Growth» 114 € ενώ το Growth κοστίζει 59 € (+ Connect 30 € +
+    Σύμβουλος 25 €) — και όλο το ποσό πήγαινε στο είδος του πακέτου.
+
+    Πηγή = ο ΙΔΙΟΣ υπολογισμός με τη χρέωση (billing_service.package_price + recurring_extras). Ό,τι
+    χρεώθηκε ΛΙΓΟΤΕΡΟ από το άθροισμα (προσφορά, χορηγός, κουπόνι) γίνεται έκπτωση συνόλου, ώστε το
+    παραστατικό να ισούται ΑΚΡΙΒΩΣ με τη χρέωση. Αν χρεώθηκε ΠΕΡΙΣΣΟΤΕΡΟ από όσα εξηγούν οι γραμμές,
+    επιστρέφει None (ο καλών κρατά τη μονή γραμμή) — ποτέ παραστατικό με γραμμές που δεν αθροίζουν."""
+    from app.services.billing_service import package_price, recurring_extras
+    sub = await db["subscriptions"].find_one({"tenant_id": tenant_id})
+    if not sub or not sub.get("plan"):
+        return None
+    pkg = await db["packages"].find_one({"_id": sub["plan"]}) or {}
+    cycle = sub.get("billing_cycle") or "monthly"
+    yearly = cycle == "yearly"
+    lbl = "ετήσια" if yearly else "μηνιαία"
+    at = at or _now()
+    base = int(package_price(sub, pkg, cycle, at) or 0)
+    ex = await recurring_extras(db, sub, pkg, yearly, at=at)
+    lines: list[dict] = [{"key": f"pkg:{sub['plan']}:{cycle}", "qty": 1, "amount": base,
+                          "description": f"Συνδρομή RxVision «{pkg.get('name') or sub['plan']}» ({lbl})"}]
+    for x in ex.get("lines") or []:
+        amt = int(x.get("amount") or 0)
+        if amt <= 0:
+            continue
+        k = x.get("kind")
+        if k == "addon":
+            lines.append({"key": f"addon:{x['key']}:{cycle}", "qty": 1, "amount": amt,
+                          "description": f"Πρόσθετο RxVision «{x.get('name')}» ({lbl})"})
+        elif k == "seats":
+            n = int(x.get("qty") or 1) or 1
+            lines.append({"key": "seats", "qty": n, "amount": amt,
+                          "description": f"Επιπλέον χρήστες RxVision ({lbl})"})
+        elif k == "retention":
+            lines.append({"key": "retention", "qty": 1, "amount": amt,
+                          "description": f"Επέκταση διατήρησης δεδομένων ({lbl})"})
+        elif k == "sla":
+            lines.append({"key": "sla", "qty": 1, "amount": amt, "description": f"{x.get('label')} ({lbl})"})
+        else:
+            return None                      # άγνωστο είδος χρέωσης → καλύτερα μονή γραμμή παρά λάθος
+    net, _vat = _split_gross(int(gross_cents), rate)
+    subtotal = sum(ln["amount"] for ln in lines)
+    disc = subtotal - net
+    if disc < -2:                            # χρεώθηκε περισσότερο απ' όσα εξηγούν οι γραμμές
+        return None
+    if -2 <= disc < 0:                       # στρογγυλοποίηση ΦΠΑ (λεπτά) → στη γραμμή του πακέτου
+        lines[0]["amount"] -= disc
+        subtotal, disc = net, 0
+    out = []
+    for ln in lines:
+        qty = float(ln["qty"])
+        out.append({"description": ln["description"], "item_key": ln["key"], "mtrl": line_mtrl(mm, ln["key"]),
+                    "qty": qty, "unit_net": round(ln["amount"] / qty), "vat_rate": rate,
+                    "disc_kind": "pct", "disc_value": 0.0,
+                    "gross": ln["amount"], "discount": 0, "net": ln["amount"]})
+    return {"lines": out, "subtotal_net": subtotal,
+            "discount": {"kind": "amount", "value": disc, "amount": disc} if disc else None}
+
+
+async def reitemize(db, invoice_id) -> dict:
+    """Παραστατικό συνδρομής/ανανέωσης που ΔΕΝ έχει εκδοθεί ακόμη, με μία γραμμή → αναλυτικές γραμμές
+    (subscription_lines). Ποτέ σε εκδοθέν (findoc/MARK) — εκείνο διορθώνεται μόνο με πιστωτικό."""
+    inv = await db["invoices"].find_one({"_id": invoice_id})
+    if not inv or inv.get("kind") not in ("subscription", "renewal"):
+        return {"ok": False, "reason": "not_subscription"}
+    if inv.get("softone_findoc") or inv.get("aade_mark") or inv.get("status") == "issued":
+        return {"ok": False, "reason": "already_issued"}
+    if inv.get("lines"):
+        return {"ok": False, "reason": "already_itemized"}
+    mm = (await softone_service.platform_config()).get("mtrl_map") or {}
+    it = await subscription_lines(db, inv["tenant_id"], int(inv.get("total") or 0),
+                                  float(inv.get("vat_rate") or DEFAULT_VAT), mm, at=inv.get("created_at"))
+    if not it:
+        return {"ok": False, "reason": "lines_do_not_add_up"}
+    await db["invoices"].update_one({"_id": inv["_id"]}, {"$set": {
+        **it, "mtrl": it["lines"][0]["mtrl"] or inv.get("mtrl"), "updated_at": _now()}})
+    return {"ok": True, "lines": [(ln["description"], ln["net"]) for ln in it["lines"]],
+            "discount": (it.get("discount") or {}).get("amount", 0)}
+
+
 async def create_for_payment(*, tenant_id: str, kind: str, gross_cents: int,
                              description: str | None = None, payment: dict | None = None,
                              series: str | None = None, item_key: str | None = None) -> dict | None:
@@ -308,6 +401,19 @@ async def create_for_payment(*, tenant_id: str, kind: str, gross_cents: int,
             "softone_findoc": None, "mydata_uid": None, "mydata_aa": None,
             "created_at": now, "updated_at": now, "issued_at": None,
         }
+        # Συνδρομή/ανανέωση: ΑΝΑΛΥΤΙΚΑ ό,τι αγόρασε (πακέτο + πρόσθετα + χρήστες…) — subscription_lines
+        if kind in ("subscription", "renewal"):
+            try:
+                itemized = await subscription_lines(db, tenant_id, gross, rate, mm)
+            except Exception:  # noqa: BLE001 — ποτέ δεν χάνεται παραστατικό· μένει η μονή γραμμή
+                log.exception("invoice itemize failed (tenant=%s) — single line", tenant_id)
+                itemized = None
+            if itemized:
+                doc.update(itemized)
+                doc["mtrl"] = itemized["lines"][0]["mtrl"] or doc["mtrl"]
+            else:
+                log.warning("invoice NOT itemized (tenant=%s kind=%s €%.2f) — single line", tenant_id, kind,
+                            gross / 100)
         res = await db["invoices"].insert_one(doc)
         doc["_id"] = res.inserted_id
         log.info("invoice queued: %s/%s €%.2f tenant=%s%s", kind, series, gross / 100, tenant_id,
@@ -438,6 +544,13 @@ async def ensure_mtrl(db, inv: dict) -> dict:
     ξαναψάχνει την ΤΡΕΧΟΥΣΑ αντιστοίχιση πριν σταλεί. Χωρίς αυτό, η συμπλήρωση του MTRL στο adminpanel δεν
     βοηθούσε τα ήδη εκκρεμή: η SoftOne συνέχιζε «Δεν υπάρχει το πεδίο Υλικό» (21/10/2026)."""
     ik = inv.get("item_key") or ""
+    if inv.get("lines") and any(not ln.get("mtrl") for ln in inv["lines"]):
+        mm = (await softone_service.platform_config()).get("mtrl_map") or {}
+        lines = [{**ln, "mtrl": ln.get("mtrl") or (line_mtrl(mm, ln.get("item_key")) if ln.get("item_key") else None)}
+                 for ln in inv["lines"]]
+        if lines != inv["lines"]:
+            await db["invoices"].update_one({"_id": inv["_id"]}, {"$set": {"lines": lines}})
+            inv = {**inv, "lines": lines}
     if inv.get("mtrl"):
         return inv
     mm = (await softone_service.platform_config()).get("mtrl_map") or {}
@@ -453,6 +566,14 @@ async def _issue_one(db, inv: dict) -> bool:
     """Στέλνει ΕΝΑ invoice στο SoftOne· ενημερώνει την εγγραφή (issued ή retry/backoff)."""
     inv = await ensure_mtrl(db, inv)
     now = _now()
+    missing_line = next((ln for ln in inv.get("lines") or [] if not ln.get("mtrl")), None)
+    if missing_line:
+        await db["invoices"].update_one({"_id": inv["_id"]}, {"$set": {
+            "status": "pending", "next_attempt_at": now + timedelta(minutes=UNMAPPED_RETRY_MIN),
+            "last_error": f"Λείπει είδος SoftOne για «{missing_line.get('item_key') or missing_line.get('description')}»: "
+                          "adminpanel → SoftOne → Είδη (ή Γενικό είδος). Θα σταλεί μόνο του.",
+            "updated_at": now}})
+        return False
     if not inv.get("mtrl"):
         # ΧΩΡΙΣ είδος SoftOne η αποστολή αποτυγχάνει ΠΑΝΤΑ («Δεν υπάρχει το πεδίο Υλικό») και έκαιγε τις
         # προσπάθειες ως «Απέτυχε». Τώρα: περιμένει χωρίς να χρεώνει προσπάθεια, με σαφές μήνυμα, και

@@ -25,7 +25,7 @@ A1, A2, SP_AFM = _afm("80284565"), _afm("09912345"), _afm("99810737")
 
 
 def special(**kw):
-    now = datetime.now(tz=timezone.utc)
+    now = NOW          # ίδιο «τώρα» με το evaluate(now=NOW) — αλλιώς το τεστ έσπαγε μόλις περνούσαν 2 ημέρες
     base = {"_id": "sp", "name": "Μέλη Αποθήκης Χ", "active": True,
             "starts_at": now - timedelta(days=1), "ends_at": now + timedelta(days=30),
             "audience": "afm_list", "offer_months": 12, "packages": ["advanced"], "cycles": ["yearly"],

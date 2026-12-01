@@ -299,7 +299,8 @@ async def recurring_extras(db, sub: dict, pkg: dict | None, yearly: bool, at: da
             pct = addon_discount_pct(sub, a["_id"], at, 365 if yearly else 30)   # αναλογικά (services/promotions.py)
             amt -= round(amt * pct / 100)
             addons += amt
-            lines.append({"kind": "addon", "label": f"Πρόσθετο: {a.get('name') or a['_id']}"
+            lines.append({"kind": "addon", "key": a["_id"], "name": a.get("name") or a["_id"],
+                          "label": f"Πρόσθετο: {a.get('name') or a['_id']}"
                           + (f" (−{pct}% προσφορά)" if pct else ""), "amount": amt})
     monthly_ret = await retention_surcharge_monthly(db, sub.get("tenant_id"))
     retention = monthly_ret * 12 if yearly else monthly_ret
@@ -311,14 +312,14 @@ async def recurring_extras(db, sub: dict, pkg: dict | None, yearly: bool, at: da
     extra_users = max(0, seats_for_package(pkg, current=sub.get("seats"), prev_pkg=prev) - _included(pkg))
     seats = extra_users * _seat_price(pkg, sub, yearly)
     if extra_users:
-        lines.append({"kind": "seats", "label": f"Επιπλέον χρήστες: {extra_users} × {_seat_price(pkg, sub, yearly) / 100:.2f} €"
+        lines.append({"kind": "seats", "qty": extra_users, "label": f"Επιπλέον χρήστες: {extra_users} × {_seat_price(pkg, sub, yearly) / 100:.2f} €"
                       f" (το πακέτο περιλαμβάνει {_included(pkg)})", "amount": seats})
     sla = 0
     if sub.get("sla"):
         tier = await db["sla_tiers"].find_one({"_id": sub["sla"]}) or {}
         sla = int(tier.get("price_yearly" if yearly else "price_monthly", 0) or 0)
         if sla:
-            lines.append({"kind": "sla", "label": f"SLA: {tier.get('name') or sub['sla']}", "amount": sla})
+            lines.append({"kind": "sla", "key": sub["sla"], "label": f"SLA: {tier.get('name') or sub['sla']}", "amount": sla})
     return {"addons": addons, "retention": retention, "seats": seats, "extra_users": extra_users,
             "sla": sla, "total": addons + retention + seats + sla, "lines": lines}
 
