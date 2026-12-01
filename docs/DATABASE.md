@@ -412,6 +412,34 @@ discount_cents, vat_pct, kind, line_total_cents}], source, api_key_id, received_
 `pos_earn_enabled` (**false** εξ ορισμού) · `pos_earn_pct` (0–100, clamp στο `save_config`).
 Μετρά **μόνο** η αξία μη-συνταγογραφούμενων — τα rx έχουν κρατική διατίμηση.
 
+## 21. Δίκτυο φαρμακείων & παραστατικά (01/12/2026)
+
+### `pharmacy_networks` — ένα έγγραφο ανά δίκτυο (unique `head_tenant_id`)
+```
+{ _id, head_tenant_id, owner_user_id, count: N, afm_mode: "same"|"different",
+  billing_mode: "single"|"per_pharmacy",
+  slots: [{ n, tenant_id|null, status: "active"|"pending", activated_at, activated_by,
+            company?: {afm, name, title, doy, address, postal_code, city},   // δηλωμένα στην εγγραφή
+            joined?: true }],                                                // φαρμακείο που εντάχθηκε
+  pending_count?: int,            // μείωση κενών θέσεων στην ανανέωση
+  pending_removals?: [tenant_id], // ενεργά φαρμακεία που φεύγουν στην ανανέωση
+  pending_joins?: [{tenant_id, at, requested_at, by}],
+  converted_from_single?: true, created_at, updated_at }
+```
+Η θέση 1 είναι ΠΑΝΤΑ το κεντρικό.
+
+### Νέα πεδία σε υπάρχουσες συλλογές
+- **`subscriptions`**: `network_count` (κεντρικό — πόσα φαρμακεία πληρώνει)· `network_head` (υποκατάστημα —
+  tenant του κεντρικού· index sparse)· στο υποκατάστημα `payment_status: "network"` και ΚΑΜΙΑ κάρτα. Τα `seats`
+  είναι ΑΝΑ φαρμακείο (ο καθρέφτης δεν τα αγγίζει). `left_network_at` όταν αφαιρείται.
+- **`tenants`**: `network_id`, `network_role` (`head`|`branch`), `network_slot`.
+- **`pending_registrations`**: `network_count`, `network: {afm_mode, billing_mode, members[]}`.
+- **`prescription_executions`**: `coupons_stale` (index partial `true`), `coupons_refreshed_at`,
+  `coupon_refresh_attempts` — βλ. `ARCHITECTURE.md` §10ζ.
+- **`invoices`** (αυτόματα): `lines[]` `{description, item_key, mtrl, qty, unit_net, net, gross, vat_rate}` +
+  `subtotal_net` + `discount` — όπως τα χειροκίνητα. `source_ref` με κατάληξη `#n` (ένα παραστατικό ανά φαρμακείο
+  της ίδιας πληρωμής). `customer` = το φαρμακείο-λήπτης όταν η τιμολόγηση είναι ανά φαρμακείο.
+
 ## Index bootstrap
 Όλα τα indexes δημιουργούνται idempotent στο app startup (`core/db.py:ensure_indexes()`),
 ώστε deployment = αυτόματο index sync. Sharding key (Phase 2): `tenant_id` (hashed) στα

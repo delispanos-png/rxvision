@@ -1,7 +1,9 @@
 /* ============================================================================
  * RxVision → SoftOne — Custom Web Service (Advanced JavaScript)  [SoftOne BlackBook ver.3.5]
- * ★ ΤΕΛΕΥΤΑΙΑ ΕΝΗΜΕΡΩΣΗ: 2026-11-10 (EET)  ← νέος πελάτης με ΚΩΔΙΚΟ = ΑΦΜ (πριν: «Δεν έχετε συμπληρώσει το πεδίο 'Κωδικός'»)
- * Προηγούμενη: 2026-08-04 23:10 (EEST)  ← + mode "status" (παρακολούθηση ΜΕΤΑΣΧΗΜΑΤΙΣΜΟΥ: FULLYTRANSF + τελικό findoc/MARK μέσω MTRLINES.FINDOCS). Σειρά 7002 (έγκυρη) = δουλεύει.
+ * ★ ΤΕΛΕΥΤΑΙΑ ΕΝΗΜΕΡΩΣΗ: 2026-12-01 18:36 (EET)  ← APPID 1006 (ήταν 3001 — λάθος λογαριασμός στις εσωτερικές setData:
+ *   δημιουργία πελάτη / αιτιολογία / POSGUID)· έκδοση "261201"
+ * Προηγούμενη: 2026-11-10 (EET)  ← νέος πελάτης με ΚΩΔΙΚΟ = ΑΦΜ (πριν: «Δεν έχετε συμπληρώσει το πεδίο 'Κωδικός'»)
+ * Πιο πριν: 2026-08-04 23:10 (EEST)  ← + mode "status" (παρακολούθηση ΜΕΤΑΣΧΗΜΑΤΙΣΜΟΥ: FULLYTRANSF + τελικό findoc/MARK μέσω MTRLINES.FINDOCS). Σειρά 7002 (έγκυρη) = δουλεύει.
  *
  * ΣΕΙΡΑ (SERIES): το adminpanel param πρέπει να είναι το internal SERIES id (ΟΧΙ FPRMS/φόρμα!).
  *   π.χ. Τ.Π.Υ.=7767 (φόρμα 7067), Τ.Π.Υ. Ε.Ε.=7069. Κενό/άκυρο → default 7002 (Προτιμολόγιο).
@@ -20,7 +22,7 @@
  * ============================================================================ */
 
 var CFG = {
-  APPID: 3001,        // appId του SoftOne Web Account (ίδιο με το adminpanel)
+  APPID: 1006,        // appId του SoftOne Web Account — ΙΔΙΟ με το adminpanel → SoftOne (CloudOn: 1006)
   // ⚠ ΤΟ ΠΙΟ ΣΗΜΑΝΤΙΚΟ: η ΣΕΙΡΑ ΟΡΙΖΕΙ τον ΤΥΠΟ (Τιμολόγιο Παροχής Υπηρεσιών) και μαζί ΦΠΑ,
   //   ΑΡΙΘΜΗΣΗ & χαρτογράφηση myDATA. Βάλτε τη σειρά «τιμ. παροχής υπηρεσιών». Όλα τα υπόλοιπα
   //   (ΦΠΑ, σύνολα, αριθμός, myDATA) τα υπολογίζει ΜΟΝΟ του το SoftOne στο DBPOST.
@@ -86,7 +88,7 @@ function _getMyData(findoc) {
 
 /* ── Το custom web service (κλήση: /s1services/JS/RXVISION/createInvoice) ── */
 function createInvoice(obj) {
-  var resp = { success: false, v: "261110" };   // δείκτης έκδοσης γέφυρας (επιβεβαιώνει ΟΤΙ τρέχει η σωστή)
+  var resp = { success: false, v: "261201" };   // δείκτης έκδοσης γέφυρας (επιβεβαιώνει ΟΤΙ τρέχει η σωστή)
   if (!obj || !obj.clientID || obj.clientID === "") { resp.error = "Authenticate failed: missing clientID"; return resp; }
 
   // ⛔ IDEMPOTENCY — mode "find": ΜΟΝΟ X.SQL lookup (POSGUID), ΚΑΜΙΑ δημιουργία. Το backend το καλεί

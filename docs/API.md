@@ -317,6 +317,34 @@ GS1**. **Δεν αναρτούμε τίποτα σε ΗΔΥΚΑ/HMVO** — το 
 `subscriptions.modules_included`. Χωρίς τον resolver, προτείνεις στον πελάτη να αγοράσει ό,τι
 ήδη πληρώνει.
 
+## Δίκτυο φαρμακείων (01/12/2026 · v1.76–1.79)
+
+Μία συνδρομή (του **κεντρικού** φαρμακείου) πληρώνει για N φαρμακεία. Βλ. `ARCHITECTURE.md` §10ε.
+
+| Μέθοδος | Διαδρομή | Δικαίωμα | Τι κάνει |
+|---|---|---|---|
+| GET | `/network` | συνδεδεμένος | Το δίκτυο του φαρμακείου. Owner κεντρικού: πλήρης σύνοψη (θέσεις, ΑΦΜ, ΗΔΥΚΑ, χρήστες, `pending_*`). Μέλος: μόνο `{member, manage:false}`. Μεμονωμένο: `{network:null, can_convert}` |
+| POST | `/network/slots/{n}/activate` | `settings:write` + owner κεντρικού | Θέση n → νέο φαρμακείο-υποκατάστημα `{name, address, city, postal_code, phone}` · 409 `slot_already_active` |
+| GET | `/network/quote?add=N` | `billing:manage` | Κόστος προσθήκης N φαρμακείων: `net_now/gross_now` (αναλογικά έως τη λήξη), `renewal_gross` (όλο το δίκτυο), `lines` |
+| POST | `/network/expand` | `billing:manage` + owner | Προσθήκη φαρμακείων ή **μετατροπή μεμονωμένου σε δίκτυο** `{add, afm_mode, billing_mode, members[]}` · χρεώνει την κάρτα · 402 `card_required`/`charge_failed` · 409 `network_afms_required`/`network_afm_invalid` |
+| POST | `/network/reduce` | `billing:manage` + owner | Λιγότερες (ΚΕΝΕΣ) θέσεις από την επόμενη ανανέωση `{count}` · 409 `invalid_count` |
+| POST | `/network/branches/{tid}/remove` · `/keep` | `billing:manage` + owner | Ενεργό φαρμακείο εκτός δικτύου στην ανανέωση / αναίρεση |
+| GET | `/admin/pharmacy-networks` | platform `tenants:read` | Λίστα δικτύων (κεντρικό, ΑΦΜ, ενεργά/σύνολο, τιμολόγηση, εκκρεμείς εντάξεις) |
+| POST | `/admin/pharmacy-networks/{net_id}/join` | platform `tenants:edit` | Ένταξη φαρμακείου που γράφτηκε ξεχωριστά `{tenant_id}` — ισχύει στη λήξη ΤΗΣ ΔΙΚΗΣ του περιόδου |
+
+**Εγγραφή:** `POST /onboarding/offers` και `/onboarding/register-intent` δέχονται `network_count` (1–50)· το
+`register-intent` επιπλέον `network_afm_mode` (`same|different`), `network_billing` (`single|per_pharmacy`),
+`network_members[]` (`afm, name, title, doy, address, postal_code, city`). Νέοι κωδικοί σφάλματος (409):
+`network_afms_required`, `network_afm_invalid`, `network_not_for_reactivation`.
+
+**Αλλαγές σε υπάρχουσες διαδρομές για δίκτυα:** `POST /addons/{id}/activate|deactivate` και
+`POST /subscription/plan-change` (πακέτο) → μόνο από το κεντρικό, × πλήθος· από υποκατάστημα 400 `network_managed`.
+`GET|PUT /subscription/seats` (+ `POST /subscription/seats/preview`) δουλεύει **ανά φαρμακείο** (χρέωση στην κάρτα
+του κεντρικού). `GET /billing/status` επιστρέφει `network_branch`, `network_count`.
+
+**Ingestion:** `PUT /ingestion/credentials/hdika` → 409, `/ingestion/hdika/setup|discover` → 400, όταν ο κωδικός
+φαρμακείου της ΗΔΥΚΑ είναι ήδη συνδεδεμένος σε ΑΛΛΟ λογαριασμό (`_assert_pharmacy_free`).
+
 ## Export (cross-cutting)
 Πολλά list/aggregate endpoints δέχονται `?format=csv|xlsx|pdf` → async export job
 (audited) → `202 Accepted` + `GET /exports/{id}` για το αρχείο (signed URL).
