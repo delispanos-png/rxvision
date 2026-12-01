@@ -13,9 +13,10 @@ import { appAlert } from "@/store/dialogStore";
 import { useT } from "@/store/prefStore";
 import { fmtDate } from "@/lib/formatters";
 
-type Slot = { n: number; tenant_id: string | null; status: string; name?: string | null; address?: string;
+type Declared = { afm?: string; name?: string; title?: string; address?: string; city?: string; postal_code?: string };
+type Slot = { n: number; tenant_id: string | null; status: string; name?: string | null; address?: string; afm?: string | null; declared?: Declared | null;
   hdika_connected: boolean; users: number; head: boolean };
-type Net = { id: string; count: number; active: number; slots: Slot[]; manage: boolean; member: boolean;
+type Net = { id: string; count: number; active: number; afm_mode?: string; billing_mode?: string; slots: Slot[]; manage: boolean; member: boolean;
   plan_name?: string; billing_cycle?: string; current_period_end?: string; current_tenant_id?: string; head?: boolean };
 
 const inp = "w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-brand-500 focus:outline-none dark:border-slate-600 dark:bg-slate-800";
@@ -80,6 +81,7 @@ export default function NetworkPage() {
               {t(`Η συνδρομή καλύπτει ${net.count} φαρμακεία · ενεργά ${net.active} από ${net.count}`, `The subscription covers ${net.count} pharmacies · ${net.active} of ${net.count} active`)}
               {net.plan_name ? ` · ${net.plan_name}` : ""}
               {net.current_period_end ? t(` · ανανέωση ${fmtDate(net.current_period_end)}`, ` · renews ${fmtDate(net.current_period_end)}`) : ""}
+              {net.billing_mode === "per_pharmacy" ? t(" · ξεχωριστό παραστατικό ανά φαρμακείο", " · separate invoice per pharmacy") : ""}
             </p>
             <p className="mt-2 text-xs text-slate-500">{t("Για κάθε φαρμακείο: 1) ενεργοποίηση με όνομα και διεύθυνση, 2) σύνδεση με την ΗΔΥΚΑ με τους κωδικούς ΤΟΥ φαρμακείου, 3) χρήστες για το προσωπικό του. Οι υπεύθυνοι υποκαταστημάτων καλό είναι να παίρνουν ρόλο διαχειριστή (όχι ιδιοκτήτη), ώστε να βλέπουν μόνο το δικό τους φαρμακείο.",
               "For each pharmacy: 1) activate it with name and address, 2) connect ΗΔΥΚΑ with THAT pharmacy's credentials, 3) add users for its staff. Give branch managers the administrator role (not owner) so they only see their own pharmacy.")}</p>
@@ -96,7 +98,7 @@ export default function NetworkPage() {
                 {s.tenant_id ? (
                   <>
                     <div className="font-semibold text-slate-900 dark:text-slate-100">{s.name}{s.head && <span className="ml-2 rounded bg-brand-100 px-1.5 py-0.5 text-[10px] font-bold text-brand-700">{t("ΚΕΝΤΡΙΚΟ", "HEAD")}</span>}</div>
-                    {s.address && <div className="text-xs text-slate-500">{s.address}</div>}
+                    {(s.address || s.afm) && <div className="text-xs text-slate-500">{[s.address, s.afm ? `ΑΦΜ ${s.afm}` : ""].filter(Boolean).join(" · ")}</div>}
                     <div className="mt-1 flex flex-wrap gap-3 text-xs">
                       <span className={`inline-flex items-center gap-1 ${s.hdika_connected ? "text-emerald-700" : "text-amber-700"}`}>
                         {s.hdika_connected ? <CheckCircle2 className="h-3.5 w-3.5" /> : <Clock className="h-3.5 w-3.5" />}
@@ -106,7 +108,11 @@ export default function NetworkPage() {
                     </div>
                   </>
                 ) : (
-                  <div className="text-sm text-slate-500">{t("Δεν έχει ενεργοποιηθεί ακόμη", "Not activated yet")}</div>
+                  <div className="text-sm text-slate-500">
+                    {s.declared?.title || s.declared?.name ? <span className="font-medium text-slate-700 dark:text-slate-200">{s.declared.title || s.declared.name}</span> : null}
+                    {s.declared?.afm ? <span className="ml-1 text-xs">· ΑΦΜ {s.declared.afm}</span> : null}
+                    <div className="text-xs">{t("Δεν έχει ενεργοποιηθεί ακόμη", "Not activated yet")}</div>
+                  </div>
                 )}
               </div>
               {s.tenant_id ? (
@@ -119,7 +125,7 @@ export default function NetworkPage() {
                   </button>
                 </div>
               ) : open !== s.n ? (
-                <button type="button" onClick={() => setOpen(s.n)} className="inline-flex items-center gap-1.5 rounded-lg bg-brand-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-800">
+                <button type="button" onClick={() => { setOpen(s.n); const d = s.declared || {}; setForm({ name: d.title || d.name || "", address: d.address || "", city: d.city || "", postal_code: d.postal_code || "", phone: "" }); }} className="inline-flex items-center gap-1.5 rounded-lg bg-brand-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-800">
                   <Plus className="h-3.5 w-3.5" /> {t("Ενεργοποίηση", "Activate")}
                 </button>
               ) : null}

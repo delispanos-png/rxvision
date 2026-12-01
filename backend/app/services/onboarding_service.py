@@ -67,7 +67,7 @@ class OnboardingService:
                        reactivate_tenant_id: str | None = None,
                        accepted_terms: bool | None = None,
                        terms_version: str | None = None,
-                       network_count: int = 1) -> dict:
+                       network_count: int = 1, network: dict | None = None) -> dict:
         """Δημιουργεί tenant + συνδρομή + owner + tokens. activate=True → ΠΛΗΡΩΜΕΝΗ, ενεργή συνδρομή
         (χωρίς trial· κάρτα αποθηκευμένη μέσω viva_transaction_id). activate=False → legacy trial.
         reactivate_tenant_id → ΔΕΝ φτιάχνει νέο tenant· επαναφέρει ΥΠΑΡΧΟΝΤΑ (ληγμένο/trial) σε ενεργή
@@ -202,8 +202,11 @@ class OnboardingService:
 
         if network_count > 1 and not reactivating:
             owner = await db["users"].find_one({"email": email, "tenant_id": tid}, {"_id": 1})
+            nw = network or {}
             await network_service.create(db, head_tid=tid, owner_user_id=(owner or {}).get("_id"),
-                                         n=network_count, same_afm=True)
+                                         n=network_count, same_afm=nw.get("afm_mode") != "different",
+                                         billing_mode=nw.get("billing_mode") or "single",
+                                         members=nw.get("members"))
         tokens = await AuthService().login(email, password, None)
         return {
             "tenant_id": tid, "country": country, "reactivated": reactivating,
@@ -318,7 +321,7 @@ class OnboardingService:
                              addons: list[str] | None, payment_method: str,
                              accepted_terms: bool = False, terms_version: str | None = None,
                              promo_code: str | None = None, referral_code: str | None = None,
-                             network_count: int = 1) -> dict:
+                             network_count: int = 1, network: dict | None = None) -> dict:
         """Προσωρινή εγγραφή ΠΡΙΝ την πληρωμή — ΔΕΝ δημιουργεί λογαριασμό. Επιστρέφει {pending_id,
         amount_cents}. Ο λογαριασμός υλοποιείται με `materialize()` μετά την επιβεβαίωση πληρωμής."""
         country = (country or "GR").upper()
@@ -341,6 +344,19 @@ class OnboardingService:
         if parts["network_count"] > 1 and reactivate_tid:
             # Δίκτυο = ΝΕΟΣ λογαριασμός· η επανενεργοποίηση υπάρχοντος φαρμακείου δεν γίνεται δίκτυο εδώ
             raise OnboardingError("network_not_for_reactivation")
+        net_opts = None
+        if parts["network_count"] > 1:
+            # Φάση 2: διαφορετικά ΑΦΜ + τρόπος τιμολόγησης. Ξεχωριστό παραστατικό ⇒ ΟΛΑ τα ΑΦΜ από τώρα.
+            from app.services import network_service
+            nw = network or {}
+            afm_mode = "different" if nw.get("afm_mode") == "different" else "same"
+            billing_mode = "per_pharmacy" if (afm_mode == "different" and nw.get("billing_mode") == "per_pharmacy") else "single"
+            try:
+                members = (network_service.clean_members(parts["network_count"], afm_mode, billing_mode,
+                                                         nw.get("members")) if afm_mode == "different" else [])
+            except network_service.NetworkError as exc:
+                raise OnboardingError(str(exc)) from exc
+            net_opts = {"afm_mode": afm_mode, "billing_mode": billing_mode, "members": members}
         # Η δοκιμή δίνεται ΜΟΝΟ από εξουσιοδοτημένο άτομο (adminpanel), ΠΟΤΕ από δημόσια εγγραφή
         is_trial = False
         if parts["total_net"] <= 0 or int((pkg or {}).get("trial_days") or 0) > 0:
@@ -382,7 +398,7 @@ class OnboardingService:
             "owner_email": owner_email, "owner_name": owner_name, "company": company or {},
             "package_code": package_code, "billing_cycle": billing_cycle or "monthly", "sla": sla_code,
             "seats": chosen_seats, "addons": addons or [], "payment_method": payment_method,
-            "network_count": parts["network_count"],
+            "network_count": parts["network_count"], "network": net_opts,
             "amount_cents": amount, "created_at": _now(),
             "accepted_terms": bool(accepted_terms), "terms_version": terms_version,
             "terms_accepted_at": _now() if accepted_terms else None,
@@ -545,7 +561,7 @@ class OnboardingService:
             card_provider=p.get("card_provider"), revolut_customer_id=p.get("revolut_customer_id"),
             reactivate_tenant_id=p.get("reactivate_tenant_id"),
             accepted_terms=p.get("accepted_terms"), terms_version=p.get("terms_version"),
-            network_count=int(p.get("network_count") or 1))
+            network_count=int(p.get("network_count") or 1), network=p.get("network"))
         await db["pending_registrations"].update_one(
             {"_id": pending_id}, {"$set": {"status": "completed",
                                            "completed_tenant_id": res["tenant_id"], "completed_at": _now()}})
@@ -558,7 +574,7 @@ class OnboardingService:
         # Παραστατικό πρώτης συνδρομής (μόνο paid — όχι δωρεάν trial).
         if not p.get("is_trial") and p.get("amount_cents"):
             from app.services import invoice_service
-            await invoice_service.create_for_payment(
+            await invoice_service.create_subscription_invoices(
                 tenant_id=res["tenant_id"], kind="subscription", gross_cents=int(p["amount_cents"]),
                 description=(f"Συνδρομή RxVision «{(await db['packages'].find_one({'_id': p.get('package_code')}, {'name': 1}) or {}).get('name') or p.get('package_code') or ''}» "
                              f"({invoice_service.cycle_el(p.get('billing_cycle'))}) — πρώτη περίοδος"

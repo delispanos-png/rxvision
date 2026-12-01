@@ -416,7 +416,7 @@ async def complete_renewal(tenant_id: str, viva_transaction_id: str, provider: s
         await feedback_service.redeem_coupon(pr["coupon"])
     # Παραστατικό ανανέωσης — πραγματικό χρεωμένο ποσό (με τυχόν coupon), αλλιώς τιμή πακέτου.
     from app.services import invoice_service
-    await invoice_service.create_for_payment(
+    await invoice_service.create_subscription_invoices(
         tenant_id=tenant_id, kind="renewal",
         gross_cents=int(pr.get("amount") or price or 0),
         description=(f"Συνδρομή RxVision «{pkg.get('name') or plan}» ({invoice_service.cycle_el(cycle)}) — "
@@ -772,7 +772,7 @@ async def _renewal_charged(db, sub: dict, amount: int, now: datetime, res: dict)
                           amount, method="card", provider=res.get("provider", "revolut"),
                           provider_order_id=res.get("order_id"))
     pkg = await db["packages"].find_one({"_id": sub.get("plan")}, {"name": 1}) if sub.get("plan") else None
-    await invoice_service.create_for_payment(
+    await invoice_service.create_subscription_invoices(
         tenant_id=tid, kind="renewal", gross_cents=amount,
         description=(f"Συνδρομή RxVision «{sub.get('plan_name') or (pkg or {}).get('name') or sub.get('plan', '')}» "
                      f"({invoice_service.cycle_el(cycle)}) — περίοδος "

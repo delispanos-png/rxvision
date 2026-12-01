@@ -44,6 +44,17 @@ class CompanyIn(BaseModel):
 
 
 # ── Φάση 1: πληρωμή-πρώτα (pending → Viva/Revolut → materialize) ────────────────────────────────
+class NetworkMemberIn(BaseModel):
+    """Ένα από τα φαρμακεία 2..N του δικτύου (Φάση 2) — το ΑΦΜ ελέγχεται στον server (utils/afm)."""
+    afm: str = Field("", max_length=20)
+    name: str = Field("", max_length=160)
+    title: str = Field("", max_length=160)
+    doy: str = Field("", max_length=80)
+    address: str = Field("", max_length=160)
+    postal_code: str = Field("", max_length=10)
+    city: str = Field("", max_length=80)
+
+
 class IntentIn(BaseModel):
     pharmacy_name: str = Field(..., min_length=2, max_length=120)
     country: Literal["GR", "CY"] = "GR"
@@ -63,6 +74,10 @@ class IntentIn(BaseModel):
     referral_code: str | None = Field(None, max_length=24)
     # Δίκτυο φαρμακείων: πόσα φαρμακεία καλύπτει η εγγραφή (1 = μεμονωμένο· network_service.MAX_PHARMACIES)
     network_count: int = Field(1, ge=1, le=50)
+    # Φάση 2: «same»/«different» ΑΦΜ · τιμολόγηση «single»/«per_pharmacy» · στοιχεία φαρμακείων 2..N
+    network_afm_mode: str = Field("same", pattern="^(same|different)$")
+    network_billing: str = Field("single", pattern="^(single|per_pharmacy)$")
+    network_members: list[NetworkMemberIn] = Field(default_factory=list, max_length=49)
 
 
 class OfferIn(BaseModel):
@@ -162,7 +177,9 @@ async def register_intent(body: IntentIn):
             payment_method=body.payment_method,
             accepted_terms=body.accepted_terms, terms_version=body.terms_version,
             promo_code=body.promo_code, referral_code=body.referral_code,
-            network_count=body.network_count)
+            network_count=body.network_count,
+            network={"afm_mode": body.network_afm_mode, "billing_mode": body.network_billing,
+                     "members": [m.model_dump() for m in body.network_members]})
     except OnboardingError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail={"error": str(exc)})
     pid = pending["pending_id"]

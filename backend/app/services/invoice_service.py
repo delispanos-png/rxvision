@@ -230,7 +230,7 @@ def line_mtrl(mm: dict, key: str | None) -> str | None:
 
 
 async def subscription_lines(db, tenant_id: str, gross_cents: int, rate: float, mm: dict,
-                             at: datetime | None = None) -> dict | None:
+                             at: datetime | None = None, one_pharmacy: bool = False) -> dict | None:
     """ΚΑΝΟΝΑΣ ΙΔΙΟΚΤΗΤΗ (01/12/2026): ό,τι αγόρασε ο πελάτης φαίνεται ΣΩΣΤΑ στο τιμολόγιο — μία γραμμή
     ανά είδος (πακέτο, κάθε πρόσθετο, επέκταση διατήρησης, επιπλέον χρήστες, SLA), καθεμία με το δικό της
     είδος SoftOne. Πριν: ΜΙΑ γραμμή «Συνδρομή Growth» 114 € ενώ το Growth κοστίζει 59 € (+ Connect 30 € +
@@ -253,7 +253,7 @@ async def subscription_lines(db, tenant_id: str, gross_cents: int, rate: float, 
     ex = await recurring_extras(db, sub, pkg, yearly, at=at)
     # Δίκτυο φαρμακείων: ίδια είδη για όλα → ποσότητα × πλήθος (network_service)
     from app.services.network_service import count as _net_count
-    nf = _net_count(sub)
+    nf = 1 if one_pharmacy else _net_count(sub)     # ξεχωριστό παραστατικό ανά φαρμακείο → ένα φαρμακείο
     lines: list[dict] = [{"key": f"pkg:{sub['plan']}:{cycle}", "qty": 1, "amount": base,
                           "description": f"Συνδρομή RxVision «{pkg.get('name') or sub['plan']}» ({lbl})"}]
     for x in ex.get("lines") or []:
@@ -319,9 +319,39 @@ async def reitemize(db, invoice_id) -> dict:
             "discount": (it.get("discount") or {}).get("amount", 0)}
 
 
+async def create_subscription_invoices(*, tenant_id: str, kind: str, gross_cents: int,
+                                       description: str | None = None, payment: dict | None = None) -> list:
+    """Παραστατικό(ά) συνδρομής/ανανέωσης. Δίκτυο με «ξεχωριστό παραστατικό ανά φαρμακείο» (Φάση 2) →
+    η ΜΙΑ χρέωση μοιράζεται σε N παραστατικά, ένα στο ΑΦΜ κάθε φαρμακείου (network_service.invoice_parties).
+    Αλλιώς ΕΝΑ, όπως πάντα. Μοιρασιά: ίσα μερίδια· τα λεπτά που περισσεύουν πάνε στο κεντρικό, ώστε
+    το άθροισμα των παραστατικών = ΑΚΡΙΒΩΣ η χρέωση."""
+    from app.services.network_service import invoice_parties
+    parties = await invoice_parties(shared_db(), tenant_id)
+    if not parties:
+        d = await create_for_payment(tenant_id=tenant_id, kind=kind, gross_cents=gross_cents,
+                                     description=description, payment=payment)
+        return [d] if d else []
+    n = len(parties)
+    share, rest = divmod(int(gross_cents), n)
+    out = []
+    for i, pt in enumerate(parties):
+        g = share + (rest if pt["head"] else 0)
+        desc = (description or KIND_LABELS.get(kind, "Υπηρεσία RxVision"))
+        if pt.get("label"):
+            desc = f"{desc} — φαρμακείο «{pt['label']}»"
+        d = await create_for_payment(tenant_id=tenant_id, kind=kind, gross_cents=g, description=desc,
+                                     payment=payment, customer=pt["customer"], ref_suffix=f"#{pt['n']}",
+                                     one_pharmacy=True, network_size=n)
+        if d:
+            out.append(d)
+    return out
+
+
 async def create_for_payment(*, tenant_id: str, kind: str, gross_cents: int,
                              description: str | None = None, payment: dict | None = None,
-                             series: str | None = None, item_key: str | None = None) -> dict | None:
+                             series: str | None = None, item_key: str | None = None,
+                             customer: dict | None = None, ref_suffix: str = "",
+                             one_pharmacy: bool = False, network_size: int = 0) -> dict | None:
     """Δημιουργεί εγγραφή `invoices` (pending) για μια ΕΠΙΤΥΧΗ χρέωση. Idempotent στο payment ref.
     Best-effort — δεν κάνει raise (καλείται στο hot path της πληρωμής)."""
     try:
@@ -342,7 +372,7 @@ async def create_for_payment(*, tenant_id: str, kind: str, gross_cents: int,
 
         # idempotency: ένα παραστατικό ανά (kind, transaction) — αντέχει webhook retries
         if txn:
-            existing = await db["invoices"].find_one({"source_ref": f"{kind}:{txn}"})
+            existing = await db["invoices"].find_one({"source_ref": f"{kind}:{txn}{ref_suffix}"})
             if existing:
                 return existing
 
@@ -350,9 +380,11 @@ async def create_for_payment(*, tenant_id: str, kind: str, gross_cents: int,
         if not tenant:
             log.warning("invoice: tenant %s not found — skip", tenant_id)
             return None
-        customer = _customer_from_tenant(tenant)
-        if not customer["email"]:
-            customer["email"] = await _resolve_email(db, tenant)
+        own = _customer_from_tenant(tenant)
+        if not own["email"]:
+            own["email"] = await _resolve_email(db, tenant)
+        # δίκτυο με ξεχωριστό παραστατικό: λήπτης = το ΑΛΛΟ φαρμακείο (το δικό του ΑΦΜ)· email του κεντρικού
+        customer = {**own, **{k: v for k, v in customer.items() if v}} if customer else own
         rate = VAT_BY_COUNTRY.get(customer["country"], DEFAULT_VAT)
         net, vat = _split_gross(gross, rate)
 
@@ -391,8 +423,10 @@ async def create_for_payment(*, tenant_id: str, kind: str, gross_cents: int,
             if en:
                 comments = "Πώληση από το site του RxVision - Περίοδος: " + (f"{_f(st)} έως " if st else "έως ") + _f(en)
             _n = int((sub or {}).get("network_count") or 1)
-            if _n > 1 and comments:        # δίκτυο: ΕΝΑ παραστατικό για όλα τα φαρμακεία
+            if _n > 1 and comments and not one_pharmacy:   # δίκτυο: ΕΝΑ παραστατικό για όλα τα φαρμακεία
                 comments += f" - Δίκτυο {_n} φαρμακείων"
+            elif one_pharmacy and comments and network_size > 1:
+                comments += f" - Ένα από τα {network_size} φαρμακεία του δικτύου"
         doc = {
             "tenant_id": tenant_id, "tenant_name": tenant.get("name"),
             "auto": True, "kind": kind, "doc_type": "ΤΠΥ", "series": series, "number": number,
@@ -405,7 +439,8 @@ async def create_for_payment(*, tenant_id: str, kind: str, gross_cents: int,
             "payment": {"method": pay.get("method"), "provider": pay.get("provider"),
                         "transaction_id": txn or None,
                         **(await payment_proof(pay.get("provider"), txn, gross) if txn else {})},
-            "source_ref": f"{kind}:{txn}" if txn else f"{kind}:{tenant_id}:{int(now.timestamp())}",
+            "source_ref": (f"{kind}:{txn}{ref_suffix}" if txn
+                           else f"{kind}:{tenant_id}:{int(now.timestamp())}{ref_suffix}"),
             "status": "blocked" if blocked else "pending", "blocked_reason": blocked,
             "attempts": 0, "last_error": None, "next_attempt_at": now,
             "aade_status": "not_transmitted", "aade_mark": None, "aade_transmitted_at": None,
@@ -415,7 +450,7 @@ async def create_for_payment(*, tenant_id: str, kind: str, gross_cents: int,
         # Συνδρομή/ανανέωση: ΑΝΑΛΥΤΙΚΑ ό,τι αγόρασε (πακέτο + πρόσθετα + χρήστες…) — subscription_lines
         if kind in ("subscription", "renewal"):
             try:
-                itemized = await subscription_lines(db, tenant_id, gross, rate, mm)
+                itemized = await subscription_lines(db, tenant_id, gross, rate, mm, one_pharmacy=one_pharmacy)
             except Exception:  # noqa: BLE001 — ποτέ δεν χάνεται παραστατικό· μένει η μονή γραμμή
                 log.exception("invoice itemize failed (tenant=%s) — single line", tenant_id)
                 itemized = None

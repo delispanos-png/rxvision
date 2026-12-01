@@ -13,6 +13,12 @@
     του χρέωση (`payment_status: "network"`). Ακολουθεί το κεντρικό: `sync_branches` μετά από κάθε
     αλλαγή του κεντρικού + νυχτερινός/ανά 10′ παλμός `sync_all` (αν κάποιο hook ξεχαστεί, διορθώνεται).
 
+ΦΑΣΗ 2 (01/12/2026) — ΔΙΑΦΟΡΕΤΙΚΑ ΑΦΜ. `afm_mode="different"` + τρόπος τιμολόγησης `billing_mode`:
+  · "single"        → ΕΝΑ παραστατικό για όλα, στο ΑΦΜ του κεντρικού (όπως η Φάση 1)·
+  · "per_pharmacy"  → ξεχωριστό παραστατικό ανά φαρμακείο, στο ΔΙΚΟ του ΑΦΜ. Απόφαση ιδιοκτήτη: τα ΑΦΜ
+    ζητούνται ΑΠΟ ΤΗΝ ΕΓΓΡΑΦΗ (το παραστατικό εκδίδεται τη στιγμή της πληρωμής — δεν περιμένει ενεργοποίηση).
+  Η ΠΛΗΡΩΜΗ μένει μία (κάρτα του κεντρικού)· μοιράζεται σε N παραστατικά (`invoice_parties`).
+
 ΑΣΦΑΛΕΙΑ: η απομόνωση δεν αλλάζει — ένα token = ένα φαρμακείο. Ο owner μπαίνει στα υποκαταστήματα
 με την υπάρχουσα εναλλαγή (users.tenant_ids· [[pharmacy-network-multi-tenant-user]]).
 Ίδιο ΑΦΜ = ίδια νομική οντότητα· διαφορετικά ΑΦΜ = Φάση 2.
@@ -62,14 +68,42 @@ def clamp_count(n) -> int:
     return max(1, min(MAX_PHARMACIES, n))
 
 
-async def create(db, *, head_tid: str, owner_user_id, n: int, same_afm: bool = True) -> dict:
+_MEMBER_KEYS = ("afm", "name", "title", "doy", "address", "postal_code", "city")
+
+
+def clean_members(n: int, afm_mode: str, billing_mode: str, members: list | None) -> list[dict]:
+    """Στοιχεία των φαρμακείων 2..N (Φάση 2). Ξεχωριστό παραστατικό ⇒ ΥΠΟΧΡΕΩΤΙΚΑ έγκυρα ΑΦΜ για ΟΛΑ.
+    Ένα παραστατικό ⇒ προαιρετικά (το ΑΦΜ του καθενός το φέρνει μετά η ΗΔΥΚΑ). Επιστρέφει N-1 εγγραφές."""
+    from app.utils.afm import is_valid, normalize
+    n = clamp_count(n)
+    rows = list(members or [])[: n - 1]
+    out: list[dict] = []
+    for i in range(n - 1):
+        m = rows[i] if i < len(rows) and isinstance(rows[i], dict) else {}
+        row = {k: str(m.get(k) or "").strip()[:160] for k in _MEMBER_KEYS}
+        row["afm"] = normalize(row["afm"])
+        if row["afm"] and not is_valid(row["afm"]):
+            raise NetworkError("network_afm_invalid")
+        out.append(row)
+    if afm_mode == "different" and billing_mode == "per_pharmacy" and any(not r["afm"] for r in out):
+        raise NetworkError("network_afms_required")
+    return out
+
+
+async def create(db, *, head_tid: str, owner_user_id, n: int, same_afm: bool = True,
+                 billing_mode: str = "single", members: list | None = None) -> dict:
     """Μετά την εγγραφή του κεντρικού: έγγραφο δικτύου με N θέσεις (η 1η = το κεντρικό)."""
     n = clamp_count(n)
+    afm_mode = "same" if same_afm else "different"
+    billing_mode = billing_mode if (afm_mode == "different" and billing_mode == "per_pharmacy") else "single"
+    rows = clean_members(n, afm_mode, billing_mode, members) if afm_mode == "different" else []
     doc = {
         "_id": uuid.uuid4().hex, "head_tenant_id": head_tid, "owner_user_id": owner_user_id,
-        "count": n, "afm_mode": "same" if same_afm else "different",
+        "count": n, "afm_mode": afm_mode, "billing_mode": billing_mode,
         "slots": [{"n": 1, "tenant_id": head_tid, "status": "active", "activated_at": _now()}]
-                 + [{"n": i, "tenant_id": None, "status": "pending"} for i in range(2, n + 1)],
+                 + [{"n": i, "tenant_id": None, "status": "pending",
+                     **({"company": rows[i - 2]} if rows and any(rows[i - 2].values()) else {})}
+                    for i in range(2, n + 1)],
         "created_at": _now(), "updated_at": _now(),
     }
     await db[COLL].insert_one(doc)
@@ -124,7 +158,15 @@ async def activate_slot(db, *, net: dict, n: int, user: dict, name: str, address
     branch_addr = {"address": address.strip(), "city": city.strip(), "postal_code": postal_code.strip(),
                    "phone": phone.strip()}
     # Ίδιο ΑΦΜ = ίδια εταιρεία: τα νομικά στοιχεία του κεντρικού + η διεύθυνση του υποκαταστήματος.
-    company = {**(head.get("company") or {}), **{k: v for k, v in branch_addr.items() if v}}
+    # Διαφορετικά ΑΦΜ (Φάση 2): τα στοιχεία που δηλώθηκαν στην εγγραφή για ΑΥΤΗ τη θέση· ό,τι λείπει
+    # (π.χ. ΑΦΜ σε «ένα παραστατικό») το συμπληρώνει η ΗΔΥΚΑ (billing_identity.fill_from_hdika — μόνο κενά).
+    if net.get("afm_mode") == "different":
+        sc = {k: v for k, v in (slot.get("company") or {}).items() if v}
+        base_company = {**sc, "country": head.get("country") or "GR"}
+    else:
+        base_company = head.get("company") or {}
+    company = {**base_company, **{k: v for k, v in branch_addr.items() if v}}
+    billing_profile = company if net.get("afm_mode") == "different" else (head.get("billing_profile") or {})
     now = _now()
     claimed = await db[COLL].update_one(      # ατομικό «κλείσιμο» της θέσης — όχι δύο φαρμακεία στην ίδια
         {"_id": net["_id"], "slots": {"$elemMatch": {"n": n, "tenant_id": None}}},
@@ -135,7 +177,7 @@ async def activate_slot(db, *, net: dict, n: int, user: dict, name: str, address
     await db["tenants"].insert_one({
         "_id": tid, "name": name, "slug": tid, "country": head.get("country") or "GR",
         "status": head.get("status") or "active", "isolation_tier": "shared",
-        "settings": head.get("settings") or {}, "billing_profile": head.get("billing_profile") or {},
+        "settings": head.get("settings") or {}, "billing_profile": billing_profile,
         "company": company, "contact_email": head.get("contact_email"),
         "modules": {k: v for k, v in (head.get("modules") or {}).items()},
         "credentials_ref": {"hdika": None, "gesy": None},
@@ -188,7 +230,8 @@ async def summary(db, net: dict) -> dict:
     ids = [s["tenant_id"] for s in net["slots"] if s.get("tenant_id")]
     tenants = {t["_id"]: t async for t in db["tenants"].find(
         {"_id": {"$in": ids}},
-        {"name": 1, "company.address": 1, "company.city": 1, "ingestion_config.hdika.pharmacy_id": 1})}
+        {"name": 1, "company.address": 1, "company.city": 1, "company.afm": 1,
+         "ingestion_config.hdika.pharmacy_id": 1})}
     users: dict = {}
     async for u in db["users"].find({"tenant_id": {"$in": ids}}, {"tenant_id": 1}):
         users[u["tenant_id"]] = users.get(u["tenant_id"], 0) + 1
@@ -196,8 +239,11 @@ async def summary(db, net: dict) -> dict:
     for s in sorted(net["slots"], key=lambda x: x["n"]):
         t = tenants.get(s.get("tenant_id")) or {}
         comp = t.get("company") or {}
+        sc = s.get("company") or {}
         slots.append({
             "n": s["n"], "tenant_id": s.get("tenant_id"), "status": s.get("status"),
+            "afm": comp.get("afm") or sc.get("afm") or None,
+            "declared": {k: sc.get(k) for k in ("afm", "name", "title", "address", "city", "postal_code")} if sc else None,
             "name": t.get("name"), "address": ", ".join(x for x in (comp.get("address"), comp.get("city")) if x),
             "hdika_connected": bool(((t.get("ingestion_config") or {}).get("hdika") or {}).get("pharmacy_id")),
             "users": users.get(s.get("tenant_id"), 0), "head": s["n"] == 1})
@@ -205,7 +251,7 @@ async def summary(db, net: dict) -> dict:
                                              {"plan": 1, "plan_name": 1, "billing_cycle": 1, "current_period_end": 1})
     pkg = await db["packages"].find_one({"_id": (sub or {}).get("plan")}, {"name": 1}) if sub else None
     return {"id": net["_id"], "head_tenant_id": net["head_tenant_id"], "count": net["count"],
-            "afm_mode": net.get("afm_mode", "same"),
+            "afm_mode": net.get("afm_mode", "same"), "billing_mode": net.get("billing_mode", "single"),
             "active": sum(1 for s in slots if s["tenant_id"]), "slots": slots,
             "plan_name": (pkg or {}).get("name") or (sub or {}).get("plan_name"),
             "billing_cycle": (sub or {}).get("billing_cycle"),
@@ -222,3 +268,37 @@ def guard_self_service(sub: dict | None) -> str | None:
 
 NETWORK_MANAGED_MSG = ("Το φαρμακείο ανήκει σε δίκτυο φαρμακείων: αλλαγές πακέτου, προσθέτων και χρηστών "
                        "γίνονται για όλο το δίκτυο μαζί. Επικοινωνήστε μαζί μας και θα το κάνουμε για εσάς.")
+
+
+def _customer(company: dict, fallback: dict) -> dict:
+    """Στοιχεία λήπτη παραστατικού (ίδιο σχήμα με invoice_service._customer_from_tenant)."""
+    c = company or {}
+    return {"afm": str(c.get("afm") or "").strip(), "name": c.get("title") or c.get("name") or "",
+            "doy": c.get("doy") or "", "address": c.get("address") or "", "city": c.get("city") or "",
+            "zip": c.get("postal_code") or c.get("zip") or "", "country": c.get("country") or "GR",
+            "email": c.get("email") or fallback.get("email") or "", "phone": c.get("phone") or ""}
+
+
+async def invoice_parties(db, head_tid: str) -> list[dict] | None:
+    """ΞΕΧΩΡΙΣΤΟ παραστατικό ανά φαρμακείο (billing_mode=per_pharmacy): ένας λήπτης ανά θέση, με σειρά.
+    None = ένα παραστατικό (μεμονωμένο, ίδιο ΑΦΜ, ή «ένα παραστατικό»). Η θέση 1 = το κεντρικό (ο καλών
+    χρησιμοποιεί τον tenant του). Για ενεργοποιημένα υποκαταστήματα προτιμώνται τα ΤΡΕΧΟΝΤΑ στοιχεία τους."""
+    net = await db[COLL].find_one({"head_tenant_id": head_tid})
+    if not net or net.get("billing_mode") != "per_pharmacy" or int(net.get("count") or 1) <= 1:
+        return None
+    head = await db["tenants"].find_one({"_id": head_tid}, {"billing_profile": 1, "company": 1}) or {}
+    fallback = {"email": (head.get("billing_profile") or {}).get("email") or (head.get("company") or {}).get("email")}
+    out: list[dict] = []
+    for sl in sorted(net["slots"], key=lambda x: x["n"]):
+        if sl["n"] == 1:
+            out.append({"n": 1, "head": True, "customer": None, "label": None})
+            continue
+        comp = dict(sl.get("company") or {})
+        if sl.get("tenant_id"):
+            t = await db["tenants"].find_one({"_id": sl["tenant_id"]}, {"name": 1, "company": 1}) or {}
+            comp = {**comp, **{k: v for k, v in (t.get("company") or {}).items() if v}}
+            label = t.get("name")
+        else:
+            label = comp.get("title") or comp.get("name")
+        out.append({"n": sl["n"], "head": False, "customer": _customer(comp, fallback), "label": label})
+    return out

@@ -116,6 +116,11 @@ export default function RegisterWizard() {
   const [regType, setRegType] = useState<"single" | "network">("single");
   const [netCount, setNetCount] = useState(2);
   const [netAfm, setNetAfm] = useState<"same" | "different">("same");
+  // Φάση 2: διαφορετικά ΑΦΜ → ένα παραστατικό ή ξεχωριστό ανά φαρμακείο (τότε τα ΑΦΜ ΑΠΟ ΤΩΡΑ)
+  const [netBilling, setNetBilling] = useState<"single" | "per_pharmacy">("single");
+  type Member = { afm: string; name: string; title: string; doy: string; address: string; postal_code: string; city: string; msg?: string; loading?: boolean };
+  const emptyMember = (): Member => ({ afm: "", name: "", title: "", doy: "", address: "", postal_code: "", city: "" });
+  const [members, setMembers] = useState<Member[]>([]);
 
   useEffect(() => {
     // Optional deep-link preselect from the marketing site: /register?package=pro (alias: ?plan=).
@@ -255,6 +260,22 @@ export default function RegisterWizard() {
     if (!sla) setSla(defaultSla(slaTiers));
   }
 
+  useEffect(() => {
+    setMembers((ms) => { const need = Math.max(0, nPh - 1); const out = ms.slice(0, need); while (out.length < need) out.push(emptyMember()); return out; });
+    /* eslint-disable-next-line react-hooks/exhaustive-deps */
+  }, [nPh]);
+  const setMember = (i: number, patch: Partial<Member>) => setMembers((ms) => ms.map((m, j) => (j === i ? { ...m, ...patch } : m)));
+  async function lookupMember(i: number) {
+    const afm = (members[i]?.afm || "").replace(/\D/g, "");
+    if (!validAfm(afm)) { setMember(i, { msg: "Μη έγκυρο ΑΦΜ." }); return; }
+    setMember(i, { loading: true, msg: undefined });
+    try {
+      const r = await api<Aade>(`/onboarding/aade/${afm}`);
+      if (r.ok) setMember(i, { loading: false, name: r.name || "", title: r.title || r.name || "", doy: r.doy || "", address: r.address || "", postal_code: r.postal_code || "", city: r.city || "", msg: `✓ ${r.title || r.name}` });
+      else setMember(i, { loading: false, msg: "Δεν βρέθηκαν στοιχεία στην ΑΑΔΕ — αρκεί το ΑΦΜ." });
+    } catch { setMember(i, { loading: false, msg: "Η αναζήτηση απέτυχε — αρκεί το ΑΦΜ." }); }
+  }
+
   async function lookupAade() {
     const afm = company.afm.trim();
     if (!/^\d{9}$/.test(afm)) { setAade({ loading: false, msg: "Το ΑΦΜ πρέπει να έχει 9 ψηφία." }); return; }
@@ -274,7 +295,9 @@ export default function RegisterWizard() {
   // Ελλάδα: 9 ψηφία + ψηφίο ελέγχου ΑΑΔΕ (ίδιο με `utils/afm.py`)· Κύπρος: απλώς συμπληρωμένο.
   const afmOk = company.country === "CY" ? company.afm.trim().length > 0 : validAfm(company.afm);
   const step0ok = company.name.trim().length > 1 && company.email.includes("@") && afmOk;
-  const step1ok = !!pkgCode && (regType === "single" || (nPh >= 2 && netAfm === "same"));
+  const membersOk = netAfm === "same" || netBilling === "single"
+    || (members.length >= nPh - 1 && members.slice(0, nPh - 1).every((m) => validAfm(m.afm)));
+  const step1ok = !!pkgCode && (regType === "single" || (nPh >= 2 && membersOk));
   const ownerInfoOk = !!admin.full_name.trim() && admin.email.includes("@");   // κωδικός ΟΧΙ εδώ
   const canNext = step === STEP.COMPANY ? (step0ok && acceptedTerms) : step === STEP.PACKAGE ? step1ok : step === STEP.OWNER ? ownerInfoOk : true;
 
@@ -353,6 +376,8 @@ export default function RegisterWizard() {
           owner_email: admin.email, owner_name: admin.full_name,
           company, package_code: pkgCode || "standard", billing_cycle: billing, sla: sla || undefined,
           seats, payment_method: payMethod, addons: selAddons, network_count: nPh,
+          ...(nPh > 1 ? { network_afm_mode: netAfm, network_billing: netAfm === "different" ? netBilling : "single",
+            network_members: netAfm === "different" ? members.slice(0, nPh - 1).map(({ msg: _m, loading: _l, ...m }) => m) : [] } : {}),
           card_provider: payChoice === "card_revolut" ? "revolut" : payChoice === "card_viva" ? "viva" : undefined,
           accepted_terms: acceptedTerms, terms_version: TERMS_VERSION,
           referral_code: referralCode.trim() || undefined, promo_code: promoCode.trim() || undefined,
@@ -384,6 +409,9 @@ export default function RegisterWizard() {
         : detail === "email_already_registered" ? "Υπάρχει ήδη ενεργή συνδρομή με αυτό το email. Συνδέσου στον λογαριασμό σου."
         : detail === "promo_code_invalid" ? "Ο κωδικός προσφοράς δεν ισχύει για αυτή την επιλογή. Διόρθωσέ τον ή άφησέ τον κενό."
         : detail === "referral_code_invalid" ? "Ο κωδικός σύστασης δεν ισχύει. Διόρθωσέ τον ή άφησέ τον κενό."
+        : detail === "network_afms_required" ? "Για ξεχωριστό παραστατικό ανά φαρμακείο χρειάζεται το ΑΦΜ κάθε φαρμακείου."
+        : detail === "network_afm_invalid" ? "Ένα από τα ΑΦΜ των φαρμακείων δεν είναι έγκυρο. Έλεγξέ τα."
+        : detail === "network_not_for_reactivation" ? "Το ΑΦΜ ή το email ανήκει ήδη σε φαρμακείο μας. Συνδέσου στον λογαριασμό σου και πρόσθεσε τα φαρμακεία από εκεί, ή επικοινώνησε μαζί μας."
         : detail === "offer_locked" ? "Η συνδρομή αυτού του ΑΦΜ είναι σε ειδική προσφορά που ισχύει ακόμη: μπορεί να συνεχίσει μόνο στο ίδιο πακέτο."
         : "Δεν ξεκίνησε η πληρωμή. Δοκίμασε ξανά.");
       setBusy(false);
@@ -610,7 +638,35 @@ export default function RegisterWizard() {
                         <button type="button" onClick={() => setNetAfm("different")} className={`rounded-lg border px-3 py-1.5 text-sm ${netAfm === "different" ? "border-brand-500 bg-white font-semibold text-brand-700" : "border-slate-300 bg-white text-slate-600"}`}>Διαφορετικά ΑΦΜ</button>
                       </div>
                       {netAfm === "different" ? (
-                        <p className="text-xs text-amber-700">Η εγγραφή δικτύου με διαφορετικά ΑΦΜ ανοίγει σύντομα. Μέχρι τότε επικοινωνήστε μαζί μας και θα το στήσουμε για εσάς.</p>
+                        <div className="space-y-2">
+                          <div className="text-sm font-medium text-slate-700">Πώς θέλετε να τιμολογείστε;</div>
+                          <div className="flex flex-wrap gap-2">
+                            <button type="button" onClick={() => setNetBilling("single")} className={`rounded-lg border px-3 py-1.5 text-sm ${netBilling === "single" ? "border-brand-500 bg-white font-semibold text-brand-700" : "border-slate-300 bg-white text-slate-600"}`}>Ένα παραστατικό για όλα (στο ΑΦΜ σας)</button>
+                            <button type="button" onClick={() => setNetBilling("per_pharmacy")} className={`rounded-lg border px-3 py-1.5 text-sm ${netBilling === "per_pharmacy" ? "border-brand-500 bg-white font-semibold text-brand-700" : "border-slate-300 bg-white text-slate-600"}`}>Ξεχωριστό παραστατικό ανά φαρμακείο</button>
+                          </div>
+                          {netBilling === "single" ? (
+                            <p className="text-xs text-slate-600">Πληρώνετε μία φορά και παίρνετε ένα παραστατικό στο ΑΦΜ αυτής της εγγραφής. Τα στοιχεία κάθε φαρμακείου τα φέρνει η ΗΔΥΚΑ όταν το συνδέσετε.</p>
+                          ) : (
+                            <div className="space-y-2">
+                              <p className="text-xs text-slate-600">Πληρώνετε μία φορά με μία κάρτα· βγαίνει ένα παραστατικό για κάθε φαρμακείο στο δικό του ΑΦΜ. Γράψτε τώρα τα ΑΦΜ των υπόλοιπων φαρμακείων (το 1ο είναι αυτό της εγγραφής).</p>
+                              {members.slice(0, nPh - 1).map((m, i) => (
+                                <div key={i} className="rounded-lg border border-slate-200 bg-white p-2">
+                                  <div className="flex items-center gap-2">
+                                    <span className="w-24 shrink-0 text-xs font-semibold text-slate-500">Φαρμακείο {i + 2}</span>
+                                    <input inputMode="numeric" maxLength={9} placeholder="ΑΦΜ" value={m.afm}
+                                      onChange={(e) => setMember(i, { afm: e.target.value.replace(/\D/g, "").slice(0, 9), msg: undefined })}
+                                      onBlur={() => { if (validAfm(m.afm) && !m.title) lookupMember(i); }}
+                                      className={`w-32 rounded-lg border px-2.5 py-1.5 text-sm focus:outline-none ${m.afm && !validAfm(m.afm) ? "border-rose-400" : "border-slate-300 focus:border-brand-500"}`} />
+                                    <button type="button" onClick={() => lookupMember(i)} disabled={m.loading} className="shrink-0 rounded-lg border border-slate-300 px-2 py-1.5 text-slate-600 hover:bg-slate-50" aria-label="Αναζήτηση ΑΑΔΕ">
+                                      {m.loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
+                                    </button>
+                                    <span className="min-w-0 truncate text-xs text-slate-600">{m.msg || (m.afm && !validAfm(m.afm) ? "Μη έγκυρο ΑΦΜ." : "")}</span>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
                       ) : (
                         <p className="text-xs text-slate-600">Πληρώνετε μία φορά για όλα τα φαρμακεία και παίρνετε ένα παραστατικό. Μετά την εγγραφή, από τις <b>Ρυθμίσεις → Δίκτυο φαρμακείων</b> ενεργοποιείτε ένα-ένα τα φαρμακεία σας (κωδικοί ΗΔΥΚΑ και χρήστες για το καθένα).</p>
                       )}
@@ -801,7 +857,7 @@ export default function RegisterWizard() {
                   <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-700">Δεν υπάρχει διαθέσιμος τρόπος πληρωμής αυτή τη στιγμή — επικοινώνησε μαζί μας.</div>
                 )}
                 <div className="rounded-xl bg-brand-50/60 p-3 text-xs text-brand-800">
-                  <b>Σύνοψη:</b> {company.title || company.name || "—"}{nPh > 1 ? ` · Δίκτυο ${nPh} φαρμακείων` : ""} · {pkg?.name || pkgCode} · {yearly ? "ετήσια" : "μηνιαία"} · {seats} χρήστες · SLA: {slaObj?.name || sla || "—"} · <b>Πληρωτέο τώρα: {eur2(payable)}</b> (με ΦΠΑ){offerOk && offer!.promotions.length > 0 ? ` · ${offer!.promotions.map((p) => p.name).join(", ")}` : ""}
+                  <b>Σύνοψη:</b> {company.title || company.name || "—"}{nPh > 1 ? ` · Δίκτυο ${nPh} φαρμακείων${netAfm === "different" && netBilling === "per_pharmacy" ? ` (${nPh} παραστατικά)` : ""}` : ""} · {pkg?.name || pkgCode} · {yearly ? "ετήσια" : "μηνιαία"} · {seats} χρήστες · SLA: {slaObj?.name || sla || "—"} · <b>Πληρωτέο τώρα: {eur2(payable)}</b> (με ΦΠΑ){offerOk && offer!.promotions.length > 0 ? ` · ${offer!.promotions.map((p) => p.name).join(", ")}` : ""}
                 </div>
                 {offerOk && payable === 0 && (
                   <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">Δεν χρειάζεται πληρωμή: η συνδρομή καλύπτεται από την προσφορά. Πάτα «Ολοκλήρωση εγγραφής» για να ορίσεις τον κωδικό σου.</div>
