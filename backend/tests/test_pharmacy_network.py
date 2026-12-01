@@ -193,3 +193,132 @@ async def test_branch_gets_its_own_afm(monkeypatch):
     b = await db["tenants"].find_one({"_id": r["tenant_id"]})
     assert b["company"]["afm"] == A2 and b["billing_profile"]["afm"] == A2   # ΟΧΙ το ΑΦΜ του κεντρικού
     assert await ns.invoice_parties(db, "head") is None                       # «ένα παραστατικό»
+
+
+# ── Φάση 3: προσθήκη φαρμακείων / μετατροπή / μείωση ───────────────────────────────────────────────
+async def _single(db, monkeypatch, days_left=15):
+    await db["tenants"].insert_one({"_id": "solo", "name": "Μεμονωμένο", "country": "GR",
+                                    "company": {"afm": "123456789"},
+                                    "billing_profile": {"afm": "123456789", "email": "a@b.gr"}})
+    await db["subscriptions"].insert_one({
+        "tenant_id": "solo", "plan": "pro", "status": "active", "billing_cycle": "monthly",
+        "price_per_pharmacy": 5900, "addons": ["connect"], "seats": 3, "payment_status": "card_saved",
+        "viva_transaction_id": "tx", "payment_provider": "viva",
+        "current_period_end": NOW + timedelta(days=days_left, hours=1)})
+    role = ObjectId()
+    await db["roles"].insert_one({"_id": role, "tenant_id": "solo", "key": "owner"})
+    uid = ObjectId()
+    await db["users"].insert_one({"_id": uid, "tenant_id": "solo", "role_ids": [role]})
+    charged = []
+
+    async def charge(sub, amount, tid):
+        charged.append(amount)
+        return {"ok": True, "order_id": f"o{len(charged)}", "provider": "viva"}
+    monkeypatch.setattr(bs, "_charge_recurring", charge)
+
+    async def proof(provider, txn, gross):          # επαλήθευση πληρωμής στον πάροχο: εκτός τεστ
+        return {"verified": True}
+    monkeypatch.setattr(inv, "payment_proof", proof)
+    return {"_id": uid, "tenant_id": "solo", "role_ids": [role]}, charged
+
+
+async def test_convert_single_to_network_prorated(monkeypatch):
+    db = await _db(monkeypatch)
+    user, charged = await _single(db, monkeypatch, days_left=15)
+    q = await ns.expansion_quote(db, "solo", 2)
+    assert q["per_pharmacy_net"] == 8900 and q["remaining_days"] == 15
+    assert q["net_now"] == 2 * (round(5900 * 0.5) + round(3000 * 0.5))       # μισή περίοδος × 2 φαρμακεία
+    r = await ns.expand(db, tenant_id="solo", user=user, add=2)
+    assert r["count"] == 3 and charged == [q["gross_now"]]
+    sub = await db["subscriptions"].find_one({"tenant_id": "solo"})
+    assert sub["network_count"] == 3
+    net = await db["pharmacy_networks"].find_one({"head_tenant_id": "solo"})
+    assert [s["n"] for s in net["slots"]] == [1, 2, 3] and net["converted_from_single"]
+    inv_doc = await db["invoices"].find_one({"tenant_id": "solo", "kind": "extra"})
+    assert [(ln["item_key"], ln["qty"]) for ln in inv_doc["lines"]] == [("pkg:pro:monthly", 2.0),
+                                                                        ("addon:connect:monthly", 2.0)]
+    assert sum(ln["net"] for ln in inv_doc["lines"]) == inv_doc["net_amount"]
+    assert (await bs.next_charge(db, sub))["net"] == 3 * 8900                 # ανανέωση: όλο το δίκτυο
+
+
+async def test_expand_needs_owner_and_card(monkeypatch):
+    db = await _db(monkeypatch)
+    user, _ = await _single(db, monkeypatch)
+    for u, code in (({**user, "role_ids": []}, "network_owner_only"),):
+        try:
+            await ns.expand(db, tenant_id="solo", user=u, add=1)
+            raise AssertionError("expected " + code)
+        except ns.NetworkError as e:
+            assert str(e) == code
+    await db["subscriptions"].update_one({"tenant_id": "solo"}, {"$set": {"viva_transaction_id": None}})
+    try:
+        await ns.expand(db, tenant_id="solo", user=user, add=1)
+        raise AssertionError("expected card_required")
+    except ns.NetworkError as e:
+        assert str(e) == "card_required"
+
+
+async def test_reduce_only_empty_slots_at_renewal(monkeypatch):
+    db = await _db(monkeypatch)
+    user, _ = await _single(db, monkeypatch)
+    await ns.expand(db, tenant_id="solo", user=user, add=3)                    # 4 φαρμακεία, ενεργό μόνο το 1
+    for bad in (0, 4, 5):                                                   # <1 ενεργό, ίδιο, περισσότερα
+        try:
+            await ns.schedule_reduce(db, tenant_id="solo", user=user, new_count=bad)
+            raise AssertionError(f"expected invalid_count for {bad}")
+        except ns.NetworkError as e:
+            assert str(e) == "invalid_count"
+    await ns.schedule_reduce(db, tenant_id="solo", user=user, new_count=2)
+    assert (await db["subscriptions"].find_one({"tenant_id": "solo"}))["network_count"] == 4   # όχι ακόμη
+    assert await ns.apply_due_reduction(db, "solo")
+    assert (await db["subscriptions"].find_one({"tenant_id": "solo"}))["network_count"] == 2
+    net = await db["pharmacy_networks"].find_one({"head_tenant_id": "solo"})
+    assert [s["n"] for s in net["slots"]] == [1, 2] and "pending_count" not in net
+
+
+async def test_expand_per_pharmacy_invoices(monkeypatch):
+    db = await _db(monkeypatch)
+    user, charged = await _single(db, monkeypatch)
+    await ns.expand(db, tenant_id="solo", user=user, add=2, afm_mode="different", billing_mode="per_pharmacy",
+                    members=[{"afm": A2, "title": "Β"}, {"afm": A3, "title": "Γ"}])
+    docs = [d async for d in db["invoices"].find({"tenant_id": "solo", "kind": "extra"})]
+    assert sorted(d["customer"]["afm"] for d in docs) == sorted([A2, A3])
+    assert sum(d["total"] for d in docs) == charged[0]
+
+
+async def test_network_addon_from_head_times_n_and_mirrored(monkeypatch):
+    db = await _db(monkeypatch)
+    user, charged = await _single(db, monkeypatch, days_left=15)
+    import app.services.rbac_seed as rs
+
+    async def seed(tenant_id):
+        return None
+    monkeypatch.setattr(rs, "seed_rbac", seed)
+    await ns.expand(db, tenant_id="solo", user=user, add=2)
+    net = await db["pharmacy_networks"].find_one({"head_tenant_id": "solo"})
+    b = await ns.activate_slot(db, net=net, n=2, user=user, name="Υποκατάστημα")
+    await db["addons"].insert_one({"_id": "coach", "name": "Σύμβουλος", "price_monthly": 2500, "active": True})
+    import app.services.billable_gate as bg
+
+    async def ok_gate(tid, what):
+        return None
+    monkeypatch.setattr(bg, "blocked_reason", ok_gate)
+
+    async def quiet(*a, **k):
+        return None
+    monkeypatch.setattr(ads, "_on_addon_change", quiet)
+    import app.services.receipts as rc
+    monkeypatch.setattr(rc, "record", quiet)
+    # από υποκατάστημα: όχι
+    assert (await ads.activate(b["tenant_id"], "coach"))["error"] == "network_managed"
+    r = await ads.activate("solo", "coach")
+    one = round(2500 * 15 / 30)
+    assert r["ok"] and charged[-1] == round(one * 3 * 1.24)                   # × 3 φαρμακεία
+    d = await db["invoices"].find_one({"tenant_id": "solo", "kind": "extra", "lines.item_key": "addon:coach:monthly"})
+    assert d["lines"][0]["qty"] == 3.0
+    bt = await db["tenants"].find_one({"_id": b["tenant_id"]})
+    assert bt["modules"].get("coach") == "enabled"                            # ανοίγει αμέσως και εδώ
+    # αφαίρεση στο κεντρικό → κλείνει και στο υποκατάστημα με τον καθρέφτη
+    await db["tenants"].update_one({"_id": "solo"}, {"$unset": {"modules.coach": ""}})
+    await ns.sync_branches(db, "solo")
+    assert "coach" not in (await db["tenants"].find_one({"_id": b["tenant_id"]}))["modules"]

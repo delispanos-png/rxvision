@@ -38,8 +38,8 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
   // Κύπρος: όχι ΗΔΥΚΑ, όχι Κλείσιμο Μήνα (η Κύπρος λειτουργεί αλλιώς), όχι ελληνικός κατάλογος
   const cy = useCountry() === "CY";
   // «Δίκτυο φαρμακείων»: μόνο σε φαρμακεία που ανήκουν σε δίκτυο (network_service)
-  const netQ = useQuery({ queryKey: ["network"], queryFn: () => api<{ network: unknown }>("/network"), staleTime: 300_000, retry: false });
-  const inNetwork = !!netQ.data?.network;
+  const netQ = useQuery({ queryKey: ["network"], queryFn: () => api<{ network: unknown; can_convert?: boolean }>("/network"), staleTime: 300_000, retry: false });
+  const inNetwork = !!netQ.data?.network || !!netQ.data?.can_convert;   // + owner που μπορεί να γίνει δίκτυο
   const visible = (m?: string, grOnly?: boolean, net?: boolean) => !(cy && grOnly) && (!net || inNetwork) && (!m || ["on", "offer"].includes(catalog.state));
   return (
     <div>

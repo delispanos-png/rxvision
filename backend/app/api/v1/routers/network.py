@@ -1,7 +1,10 @@
 """Δίκτυο φαρμακείων — κονσόλα του owner (Φάση 1, 01/12/2026). Βλ. services/network_service.py.
 
-GET  /network                         → το δίκτυο του φαρμακείου (ή {network: null})
+GET  /network                         → το δίκτυο του φαρμακείου (ή {network: null, can_convert})
 POST /network/slots/{n}/activate      → θέση n → νέο φαρμακείο-υποκατάστημα (μόνο ο owner του κεντρικού)
+GET  /network/quote?add=N             → Φάση 3: κόστος προσθήκης N φαρμακείων (αναλογικά, πριν την πληρωμή)
+POST /network/expand                  → Φάση 3: προσθήκη φαρμακείων ή μετατροπή μεμονωμένου σε δίκτυο
+POST /network/reduce                  → Φάση 3: λιγότερα (κενά) φαρμακεία από την επόμενη ανανέωση
 """
 
 from __future__ import annotations
@@ -15,6 +18,27 @@ from app.core.deps import TenantContext, get_current_context, require
 from app.services import network_service as ns
 
 router = APIRouter()
+
+
+class MemberIn(BaseModel):
+    afm: str = Field("", max_length=20)
+    name: str = Field("", max_length=160)
+    title: str = Field("", max_length=160)
+    doy: str = Field("", max_length=80)
+    address: str = Field("", max_length=160)
+    postal_code: str = Field("", max_length=10)
+    city: str = Field("", max_length=80)
+
+
+class ExpandIn(BaseModel):
+    add: int = Field(..., ge=1, le=49)
+    afm_mode: str = Field("same", pattern="^(same|different)$")
+    billing_mode: str = Field("single", pattern="^(single|per_pharmacy)$")
+    members: list[MemberIn] = Field(default_factory=list, max_length=49)
+
+
+class ReduceIn(BaseModel):
+    count: int = Field(..., ge=1, le=50)
 
 
 class ActivateIn(BaseModel):
@@ -40,7 +64,13 @@ async def get_network(ctx: TenantContext = Depends(get_current_context)):
     db = shared_db()
     net = await ns.for_tenant(db, ctx.tenant_id)
     if not net:
-        return {"network": None}
+        # μεμονωμένο φαρμακείο: ο owner μπορεί να το κάνει δίκτυο (Φάση 3) — μόνο ελληνικό, ενεργή συνδρομή
+        u = await _user(ctx)
+        sub = await db["subscriptions"].find_one({"tenant_id": ctx.tenant_id}, {"status": 1, "plan": 1}) or {}
+        t = await db["tenants"].find_one({"_id": ctx.tenant_id}, {"country": 1}) or {}
+        can = (await ns.is_owner(db, ctx.tenant_id, u) and sub.get("status") in ("active", "past_due")
+               and bool(sub.get("plan")) and (t.get("country") or "GR") == "GR")
+        return {"network": None, "can_convert": can}
     manage = await ns.can_manage(db, net, await _user(ctx))
     if not manage:
         # υποκατάστημα/υπάλληλος: μόνο ότι ανήκει σε δίκτυο — όχι τα άλλα φαρμακεία
@@ -61,3 +91,40 @@ async def activate_slot(n: int, body: ActivateIn, ctx: TenantContext = Depends(r
                                       city=body.city, postal_code=body.postal_code, phone=body.phone)
     except ns.NetworkError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc))
+
+
+def _err(exc: Exception) -> HTTPException:
+    code = str(exc)
+    st = (status.HTTP_402_PAYMENT_REQUIRED if code in ("card_required", "charge_failed")
+          else status.HTTP_403_FORBIDDEN if code == "network_owner_only" else status.HTTP_409_CONFLICT)
+    return HTTPException(st, code)
+
+
+@router.get("/quote")
+async def quote(add: int, ctx: TenantContext = Depends(require("billing:manage"))):
+    """Ποτέ χρέωση που ο πελάτης δεν έχει δει: το ποσό φαίνεται πριν πατήσει «Πληρωμή»."""
+    try:
+        q = await ns.expansion_quote(shared_db(), ctx.tenant_id, add)
+    except ns.NetworkError as exc:
+        raise _err(exc)
+    return {k: v for k, v in q.items() if k != "period_end"} | {"period_end": q.get("period_end")}
+
+
+@router.post("/expand")
+async def expand(body: ExpandIn, ctx: TenantContext = Depends(require("billing:manage"))):
+    db = shared_db()
+    try:
+        return await ns.expand(db, tenant_id=ctx.tenant_id, user=await _user(ctx), add=body.add,
+                               afm_mode=body.afm_mode, billing_mode=body.billing_mode,
+                               members=[m.model_dump() for m in body.members])
+    except ns.NetworkError as exc:
+        raise _err(exc)
+
+
+@router.post("/reduce")
+async def reduce(body: ReduceIn, ctx: TenantContext = Depends(require("billing:manage"))):
+    try:
+        return await ns.schedule_reduce(shared_db(), tenant_id=ctx.tenant_id, user=await _user(ctx),
+                                        new_count=body.count)
+    except ns.NetworkError as exc:
+        raise _err(exc)

@@ -142,6 +142,8 @@ async def start_renewal(tenant_id: str, package_code: str, billing_cycle: str = 
         return {"ok": False, "error": "offer_locked", "package": _locked.get("package"),
                 "until": _locked.get("until")}
     from app.services import network_service
+    if await network_service.apply_due_reduction(db, tenant_id):     # μειωμένο πλήθος ισχύει στην ανανέωση
+        _sub0 = await db["subscriptions"].find_one({"tenant_id": tenant_id}) or {}
     if network_service.is_branch(_sub0):
         return {"ok": False, "error": "network_managed", "message": network_service.NETWORK_MANAGED_MSG}
     _nf = network_service.count(_sub0)
@@ -698,6 +700,9 @@ async def bill_due() -> dict:
         # πρόσθετα που ο πελάτης αφαίρεσε κλείνουν ΤΩΡΑ, πριν από τη χρέωση της νέας περιόδου
         from app.services import addon_service
         if await addon_service.apply_due_removals(tid, now=now):
+            sub = await db["subscriptions"].find_one({"tenant_id": tid}) or sub
+        from app.services.network_service import apply_due_reduction   # δίκτυο: λιγότερα φαρμακεία από ΤΩΡΑ
+        if await apply_due_reduction(db, tid):
             sub = await db["subscriptions"].find_one({"tenant_id": tid}) or sub
         pc = sub.get("pending_charge") or {}
         if pc.get("order_id"):

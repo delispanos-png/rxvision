@@ -53,6 +53,7 @@ export default function NetworkPage() {
           (π.χ. δίκτυο 7 φαρμακείων με ξεχωριστές εταιρείες).
         </div>
       </div>
+      <PharmacyNetworks />
       {saved && <div className="mb-4 rounded-lg bg-emerald-50 px-4 py-2 text-sm text-emerald-700">{saved}</div>}
 
       <div className="mb-4 flex flex-wrap items-center gap-3">
@@ -162,6 +163,45 @@ export default function NetworkPage() {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+
+/* Δίκτυα που γράφτηκαν ως δίκτυο (εγγραφή «Δίκτυο φαρμακείων» ή μετατροπή): μία συνδρομή στο κεντρικό
+   πληρώνει για όλα. Μόνο προβολή — οι αλλαγές γίνονται από τον owner (κονσόλα) ή από τη συνδρομή του κεντρικού. */
+type PNet = { id: string; head_tenant_id: string; head_name?: string; afm?: string; count: number; active: number;
+  afm_mode: string; billing_mode: string; pending_count?: number | null; plan?: string; status?: string;
+  current_period_end?: string; converted_from_single?: boolean };
+
+function PharmacyNetworks() {
+  const q = useQuery({ queryKey: ["admin-pharmacy-networks"], queryFn: () => adminApi<{ items: PNet[] }>("/admin/pharmacy-networks") });
+  const items = q.data?.items ?? [];
+  if (!items.length) return null;
+  const d = (iso?: string) => (iso ? new Date(iso).toLocaleDateString("el-GR") : "—");
+  return (
+    <div className="mb-6 w-full overflow-x-auto rounded-xl border border-slate-200 bg-white">
+      <div className="border-b border-slate-100 px-4 py-2.5 text-sm font-semibold text-slate-800">
+        <Store className="mr-1.5 inline h-4 w-4 text-brand-600" /> Δίκτυα με κοινή συνδρομή ({items.length})
+      </div>
+      <table className="w-full text-sm">
+        <thead className="bg-slate-50 text-left text-xs text-slate-500">
+          <tr><th className="px-4 py-2">Κεντρικό</th><th className="px-4 py-2">ΑΦΜ</th><th className="px-4 py-2">Φαρμακεία</th>
+            <th className="px-4 py-2">Τιμολόγηση</th><th className="px-4 py-2">Πακέτο / κατάσταση</th><th className="px-4 py-2">Ανανέωση</th></tr>
+        </thead>
+        <tbody>
+          {items.map((n) => (
+            <tr key={n.id} className="border-t border-slate-100">
+              <td className="px-4 py-2 font-medium text-slate-800">{n.head_name || n.head_tenant_id}{n.converted_from_single && <span className="ml-1 text-[10px] text-slate-400">(μετατροπή)</span>}</td>
+              <td className="px-4 py-2 font-mono text-xs">{n.afm || "—"}</td>
+              <td className="px-4 py-2">{n.active}/{n.count} ενεργά{n.pending_count ? <span className="ml-1 text-xs text-amber-700">→ {n.pending_count} στην ανανέωση</span> : null}</td>
+              <td className="px-4 py-2 text-xs">{n.afm_mode === "different" ? "Διαφ. ΑΦΜ · " : "Ίδιο ΑΦΜ · "}{n.billing_mode === "per_pharmacy" ? "παραστατικό ανά φαρμακείο" : "ένα παραστατικό"}</td>
+              <td className="px-4 py-2 text-xs">{n.plan || "—"} · {n.status || "—"}</td>
+              <td className="px-4 py-2 text-xs">{d(n.current_period_end)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }

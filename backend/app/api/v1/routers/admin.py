@@ -4398,6 +4398,29 @@ class NetworkAccessIn(BaseModel):
     tenant_ids: list[str] = Field(default_factory=list, max_length=50)
 
 
+@router.get("/pharmacy-networks")
+async def pharmacy_networks(_: PlatformContext = Depends(get_platform_admin)):
+    """Δίκτυα φαρμακείων (network_service): κεντρικό, πλήθος, ενεργά, τιμολόγηση, ανανέωση — για τη
+    διαχείριση. Η σύνδεση φαρμακείων που γράφτηκαν ΞΕΧΩΡΙΣΤΑ γίνεται από τους χρήστες πιο κάτω
+    (πρόσβαση)· η χρέωσή τους μένει ξεχωριστή μέχρι να αποφασιστεί ενοποίηση."""
+    db = shared_db()
+    out = []
+    async for net in db["pharmacy_networks"].find({}).sort("created_at", -1):
+        head = await db["tenants"].find_one({"_id": net["head_tenant_id"]}, {"name": 1, "company.afm": 1}) or {}
+        sub = await db["subscriptions"].find_one({"tenant_id": net["head_tenant_id"]},
+                                                 {"plan": 1, "status": 1, "current_period_end": 1}) or {}
+        slots = net.get("slots") or []
+        out.append({"id": net["_id"], "head_tenant_id": net["head_tenant_id"], "head_name": head.get("name"),
+                    "afm": (head.get("company") or {}).get("afm"), "count": net.get("count"),
+                    "active": sum(1 for x in slots if x.get("tenant_id")),
+                    "afm_mode": net.get("afm_mode", "same"), "billing_mode": net.get("billing_mode", "single"),
+                    "pending_count": net.get("pending_count"), "plan": sub.get("plan"),
+                    "status": sub.get("status"), "current_period_end": sub.get("current_period_end"),
+                    "created_at": net.get("created_at"),
+                    "converted_from_single": bool(net.get("converted_from_single"))})
+    return {"items": jsonsafe(out)}
+
+
 @router.put("/network/users/{user_id}")
 async def set_network_access(user_id: str, body: NetworkAccessIn,
                              _: PlatformContext = Depends(get_platform_admin)):

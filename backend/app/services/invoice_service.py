@@ -351,7 +351,8 @@ async def create_for_payment(*, tenant_id: str, kind: str, gross_cents: int,
                              description: str | None = None, payment: dict | None = None,
                              series: str | None = None, item_key: str | None = None,
                              customer: dict | None = None, ref_suffix: str = "",
-                             one_pharmacy: bool = False, network_size: int = 0) -> dict | None:
+                             one_pharmacy: bool = False, network_size: int = 0,
+                             lines: list[dict] | None = None) -> dict | None:
     """Δημιουργεί εγγραφή `invoices` (pending) για μια ΕΠΙΤΥΧΗ χρέωση. Idempotent στο payment ref.
     Best-effort — δεν κάνει raise (καλείται στο hot path της πληρωμής)."""
     try:
@@ -447,8 +448,28 @@ async def create_for_payment(*, tenant_id: str, kind: str, gross_cents: int,
             "softone_findoc": None, "mydata_uid": None, "mydata_aa": None,
             "created_at": now, "updated_at": now, "issued_at": None,
         }
+        # Ρητές γραμμές από τον καλούντα (π.χ. προσθήκη φαρμακείων στο δίκτυο, αναλογικά): {key, description,
+        # unit (καθαρό/μονάδα), qty}. Τα λεπτά στρογγυλοποίησης πάνε στην 1η γραμμή → άθροισμα = καθαρό χρέωσης.
+        if lines:
+            out_l = []
+            for ln in lines:
+                qty = float(ln.get("qty") or 1)
+                unit = int(ln.get("unit") or 0)
+                out_l.append({"description": ln.get("description") or "", "item_key": ln.get("key"),
+                              "mtrl": line_mtrl(mm, ln.get("key")), "qty": qty, "unit_net": unit,
+                              "vat_rate": rate, "disc_kind": "pct", "disc_value": 0.0,
+                              "gross": round(unit * qty), "discount": 0, "net": round(unit * qty)})
+            resid = net - sum(x["net"] for x in out_l)
+            if out_l and abs(resid) <= 100:
+                out_l[0]["net"] += resid
+                out_l[0]["gross"] += resid
+                out_l[0]["unit_net"] = round(out_l[0]["net"] / out_l[0]["qty"])
+                doc.update({"lines": out_l, "subtotal_net": net, "discount": None,
+                            "mtrl": out_l[0]["mtrl"] or doc["mtrl"]})
+            else:
+                log.warning("invoice explicit lines do not add up (tenant=%s, resid=%s) — single line", tenant_id, resid)
         # Συνδρομή/ανανέωση: ΑΝΑΛΥΤΙΚΑ ό,τι αγόρασε (πακέτο + πρόσθετα + χρήστες…) — subscription_lines
-        if kind in ("subscription", "renewal"):
+        if kind in ("subscription", "renewal") and not lines:
             try:
                 itemized = await subscription_lines(db, tenant_id, gross, rate, mm, one_pharmacy=one_pharmacy)
             except Exception:  # noqa: BLE001 — ποτέ δεν χάνεται παραστατικό· μένει η μονή γραμμή

@@ -923,12 +923,18 @@ export const HELP: Record<string, Help> = {
       "Πάτα «Σύνδεση ΗΔΥΚΑ»: μπαίνεις στο φαρμακείο αυτό και βάζεις τους κωδικούς ΗΔΥΚΑ ΤΟΥ. Κάθε φαρμακείο ΗΔΥΚΑ συνδέεται μόνο μία φορά.",
       "Πάτα «Χρήστες» και φτιάξε λογαριασμούς για το προσωπικό του. Στον υπεύθυνο δώσε ρόλο διαχειριστή, όχι ιδιοκτήτη, για να βλέπει μόνο το δικό του φαρμακείο.",
       "Αλλάζεις φαρμακείο όποτε θέλεις από τον επιλογέα πάνω δεξιά.",
+      "Περισσότερα φαρμακεία: «Προσθήκη φαρμακείων» — βλέπεις το ποσό πριν πληρώσεις (αναλογικά μέχρι την ανανέωση).",
+      "Λιγότερα: ισχύει από την ανανέωση, μόνο για θέσεις που δεν ενεργοποίησες.",
+      "Πρόσθετα: από το κεντρικό φαρμακείο, για όλα τα φαρμακεία μαζί.",
     ],
     how_en: [
       "Press “Activate” on an empty slot and enter the pharmacy's name and address.",
       "Press “ΗΔΥΚΑ connection”: you enter that pharmacy and add ITS ΗΔΥΚΑ credentials. Each ΗΔΥΚΑ pharmacy connects only once.",
       "Press “Users” and create accounts for its staff. Give the manager the administrator role, not owner, so they see only their own pharmacy.",
       "Switch pharmacy any time from the selector at the top right.",
+      "More pharmacies: “Add pharmacies” — you see the amount before paying (pro-rata until renewal).",
+      "Fewer: applies from renewal, only for slots you have not activated.",
+      "Add-ons: from the head pharmacy, for all pharmacies together.",
     ],
   },
   "/settings/api-keys": {

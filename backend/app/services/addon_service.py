@@ -261,6 +261,8 @@ def _prorated_addon(price_cents: int, sub: dict, yearly: bool) -> tuple[int, int
     """
     period_days = 365 if yearly else 30
     period_end = sub.get("current_period_end")
+    if period_end is not None and period_end.tzinfo is None:     # παλιές εγγραφές/τεστ χωρίς ζώνη ώρας = UTC
+        period_end = period_end.replace(tzinfo=timezone.utc)
     remaining = max(0, (period_end - _now()).days) if period_end else period_days
     frac = min(1.0, max(0.0, remaining / period_days))
     return max(0, round(price_cents * frac)), remaining
@@ -287,6 +289,9 @@ async def activation_quote(tenant_id: str, addon_id: str) -> dict:
     pkg = await db["packages"].find_one({"_id": sub.get("plan")}) if sub.get("plan") else None
     inc_vat = billing_service.includes_vat(pkg, sub)
     net, remaining = _prorated_addon(price, sub, yearly)
+    from app.services.network_service import count as _nc   # δίκτυο: για κάθε φαρμακείο
+    nf = _nc(sub)
+    net, price = net * nf, price * nf
     # Ίδια πηγή αλήθειας με `for_tenant`/`start_trial`: δοκιμή δυνατότητας δίνεται ΜΙΑ φορά.
     used_trial = bool(await db["addon_grants"].find_one(
         {"tenant_id": tenant_id, "by": "self-service"}))
@@ -296,7 +301,7 @@ async def activation_quote(tenant_id: str, addon_id: str) -> dict:
             "list_price_cents": gross_from_price(list_price, inc_vat, tenant.get("country")),
             "promo_pct": promo_pct,
             "charge_now_cents": gross_from_price(net, inc_vat, tenant.get("country")),
-            "remaining_days": remaining,
+            "remaining_days": remaining, "network_count": nf,
             "card_on_file": await billing_service.card_on_file(tenant_id),
             "trial_used": used_trial}
 
@@ -315,9 +320,11 @@ async def activate(tenant_id: str, addon_id: str) -> dict:
     if not a:
         return {"ok": False, "error": "unknown_addon"}
     sub = await db["subscriptions"].find_one({"tenant_id": tenant_id}) or {}
-    from app.services import network_service as _ns     # δίκτυο: αλλαγές μόνο κεντρικά (Φάση 1)
-    if _ns.guard_self_service(sub):
+    from app.services import network_service as _ns
+    # Δίκτυο (Φάση 3): πρόσθετα ΜΟΝΟ από το κεντρικό, για ΟΛΑ τα φαρμακεία μαζί (× πλήθος)· όχι από υποκατάστημα
+    if _ns.is_branch(sub):
         return {"ok": False, "error": "network_managed", "message": _ns.NETWORK_MANAGED_MSG}
+    nf = _ns.count(sub)
     if addon_id in set(sub.get("modules_included", []) or []):
         return {"ok": False, "error": "included_in_plan"}
     if addon_id in set(sub.get("addons", []) or []):
@@ -347,7 +354,8 @@ async def activate(tenant_id: str, addon_id: str) -> dict:
         tenant = await db["tenants"].find_one({"_id": tenant_id}, {"country": 1}) or {}
         pkg = await db["packages"].find_one({"_id": sub.get("plan")}) if sub.get("plan") else None
         inc_vat = billing_service.includes_vat(pkg, sub)
-        net, remaining = _prorated_addon(price, sub, yearly)
+        net1, remaining = _prorated_addon(price, sub, yearly)
+        net = net1 * nf                                    # δίκτυο: για κάθε φαρμακείο
         gross = gross_from_price(net, inc_vat, tenant.get("country"))
         if gross > 0:
             res = await billing_service._charge_recurring(sub, gross, tenant_id)
@@ -363,14 +371,33 @@ async def activate(tenant_id: str, addon_id: str) -> dict:
             await receipts.record(tenant_id, "extra", f"Πρόσθετο RxVision: {label}", gross,
                                   method="card", provider=res.get("provider", "viva"),
                                   provider_order_id=res.get("order_id"))
-            await invoice_service.create_for_payment(
-                tenant_id=tenant_id, kind="extra", gross_cents=gross,
-                description=(f"Πρόσθετη δυνατότητα RxVision «{a.get('name') or addon_id}» — αναλογική "
-                             f"χρέωση {remaining} ημερών, έως τη λήξη της περιόδου "
-                             f"{invoice_service.fmt_d(sub.get('current_period_end'))}"),
-                payment={"method": "card", "provider": res.get("provider", "viva"),
-                         "transaction_id": res.get("order_id")},
-                item_key=f"addon:{addon_id}")
+            _desc = (f"Πρόσθετη δυνατότητα RxVision «{a.get('name') or addon_id}» — αναλογική "
+                     f"χρέωση {remaining} ημερών, έως τη λήξη της περιόδου "
+                     f"{invoice_service.fmt_d(sub.get('current_period_end'))}")
+            _pay = {"method": "card", "provider": res.get("provider", "viva"), "transaction_id": res.get("order_id")}
+            if nf <= 1:
+                await invoice_service.create_for_payment(
+                    tenant_id=tenant_id, kind="extra", gross_cents=gross, description=_desc, payment=_pay,
+                    item_key=f"addon:{addon_id}")
+            else:
+                # δίκτυο: γραμμή με ποσότητα = φαρμακεία· ή ένα παραστατικό ανά φαρμακείο (στο ΑΦΜ του)
+                _line = {"key": f"addon:{addon_id}:{'yearly' if yearly else 'monthly'}",
+                         "description": f"Πρόσθετο RxVision «{a.get('name') or addon_id}» — αναλογικά {remaining} ημέρες",
+                         "unit": net1}
+                parties = await _ns.invoice_parties(db, tenant_id)
+                if parties:
+                    share, rest = divmod(gross, len(parties))
+                    for pt in parties:
+                        await invoice_service.create_for_payment(
+                            tenant_id=tenant_id, kind="extra", gross_cents=share + (rest if pt["head"] else 0),
+                            description=_desc + (f" — φαρμακείο «{pt['label']}»" if pt.get("label") else ""),
+                            payment=_pay, customer=pt["customer"], ref_suffix=f"#{pt['n']}",
+                            lines=[{**_line, "qty": 1}])
+                else:
+                    await invoice_service.create_for_payment(
+                        tenant_id=tenant_id, kind="extra", gross_cents=gross,
+                        description=f"{_desc} — δίκτυο {nf} φαρμακείων", payment=_pay,
+                        lines=[{**_line, "qty": nf}])
 
     await db["tenants"].update_one({"_id": tenant_id},
                                    {"$set": {f"modules.{addon_id}": "enabled"}})
@@ -378,6 +405,8 @@ async def activate(tenant_id: str, addon_id: str) -> dict:
                                          {"$addToSet": {"addons": addon_id}}, upsert=True)
     total = await _recompute_total(tenant_id)
     await _on_addon_change(tenant_id, addon_id, active=True)
+    if nf > 1:
+        await _ns.sync_branches(db, tenant_id)          # το πρόσθετο ανοίγει αμέσως σε όλα τα φαρμακεία
     return {"ok": True, "addon": addon_id, "addons_total": total, "charged_now": charged}
 
 
@@ -397,8 +426,8 @@ async def schedule_removal(tenant_id: str, addon_id: str, by: str | None = None)
     (δοκιμή/χωρίς περίοδο) → αμέσως, γιατί δεν υπάρχει πληρωμένο διάστημα να «κρατήσει»."""
     db = shared_db()
     sub = await db["subscriptions"].find_one({"tenant_id": tenant_id}) or {}
-    from app.services import network_service as _ns     # δίκτυο: αλλαγές μόνο κεντρικά (Φάση 1)
-    if _ns.guard_self_service(sub):
+    from app.services import network_service as _ns     # δίκτυο: αφαίρεση μόνο από το κεντρικό, για όλα
+    if _ns.is_branch(sub):
         return {"ok": False, "error": "network_managed", "message": _ns.NETWORK_MANAGED_MSG}
     if addon_id not in set(sub.get("addons", []) or []):
         return await deactivate(tenant_id, addon_id)

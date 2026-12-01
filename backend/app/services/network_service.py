@@ -210,10 +210,11 @@ async def sync_branches(db, head_tid: str) -> int:
         if unset:
             upd["$unset"] = unset
         await db["subscriptions"].update_one({"tenant_id": b["tenant_id"], "network_head": head_tid}, upd)
-        # τα πρόσθετα ανοίγουν με module overrides στον tenant — ίδια με το κεντρικό
-        mods = {f"modules.{k}": v for k, v in (head.get("modules") or {}).items()}
+        # τα πρόσθετα ανοίγουν με module overrides στον tenant — ΑΚΡΙΒΩΣ ίδια με το κεντρικό (και όσα
+        # αφαιρέθηκαν εκεί κλείνουν εδώ· με «προσθήκη μόνο» ένα αφαιρεμένο πρόσθετο θα έμενε ανοιχτό)
         await db["tenants"].update_one({"_id": b["tenant_id"]},
-                                       {"$set": {"status": head.get("status") or "active", **mods}})
+                                       {"$set": {"status": head.get("status") or "active",
+                                                 "modules": dict(head.get("modules") or {})}})
         n += 1
     return n
 
@@ -253,6 +254,7 @@ async def summary(db, net: dict) -> dict:
     return {"id": net["_id"], "head_tenant_id": net["head_tenant_id"], "count": net["count"],
             "afm_mode": net.get("afm_mode", "same"), "billing_mode": net.get("billing_mode", "single"),
             "active": sum(1 for s in slots if s["tenant_id"]), "slots": slots,
+            "pending_count": net.get("pending_count"),
             "plan_name": (pkg or {}).get("name") or (sub or {}).get("plan_name"),
             "billing_cycle": (sub or {}).get("billing_cycle"),
             "current_period_end": (sub or {}).get("current_period_end")}
@@ -266,8 +268,8 @@ def guard_self_service(sub: dict | None) -> str | None:
     return None
 
 
-NETWORK_MANAGED_MSG = ("Το φαρμακείο ανήκει σε δίκτυο φαρμακείων: αλλαγές πακέτου, προσθέτων και χρηστών "
-                       "γίνονται για όλο το δίκτυο μαζί. Επικοινωνήστε μαζί μας και θα το κάνουμε για εσάς.")
+NETWORK_MANAGED_MSG = ("Το φαρμακείο ανήκει σε δίκτυο φαρμακείων: τα πρόσθετα αλλάζουν από το κεντρικό φαρμακείο, "
+                       "για όλο το δίκτυο μαζί. Για αλλαγή πακέτου ή χρηστών επικοινωνήστε μαζί μας.")
 
 
 def _customer(company: dict, fallback: dict) -> dict:
@@ -302,3 +304,176 @@ async def invoice_parties(db, head_tid: str) -> list[dict] | None:
             label = comp.get("title") or comp.get("name")
         out.append({"n": sl["n"], "head": False, "customer": _customer(comp, fallback), "label": label})
     return out
+
+
+# ── ΦΑΣΗ 3 (01/12/2026): αλλαγή πλήθους & μετατροπή υπάρχοντος φαρμακείου σε δίκτυο ─────────────────
+# ΚΑΝΟΝΕΣ (απόφαση ιδιοκτήτη): προσθήκη = ΑΜΕΣΗ αναλογική χρέωση έως την κοινή ανανέωση, με την κάρτα που
+# υπάρχει (ποτέ νέα εγγραφή)· αφαίρεση = από την επόμενη ανανέωση, και μόνο θέσεων που ΔΕΝ ενεργοποιήθηκαν
+# (ενεργό φαρμακείο φεύγει μόνο μέσω υποστήριξης — έχει δεδομένα και χρήστες). Υπάρχον ΜΕΜΟΝΩΜΕΝΟ φαρμακείο
+# που προσθέτει φαρμακεία ΓΙΝΕΤΑΙ το κεντρικό· διαφορετικά ΑΦΜ + ξεχωριστό παραστατικό ⇒ ΑΦΜ από την αρχή.
+
+
+async def is_owner(db, tenant_id: str, user: dict) -> bool:
+    if not user or user.get("tenant_id") != tenant_id:
+        return False
+    owner = await db["roles"].find_one({"tenant_id": tenant_id, "key": "owner"}, {"_id": 1})
+    return bool(owner and owner["_id"] in (user.get("role_ids") or []))
+
+
+async def _per_pharmacy_parts(db, sub: dict) -> tuple[list[dict], dict, bool]:
+    """Τι κοστίζει ΕΝΑ φαρμακείο την περίοδο (ίδιος υπολογισμός με τη χρέωση): γραμμές με item_key."""
+    from app.services.billing_service import includes_vat, package_price, recurring_extras
+    pkg = await db["packages"].find_one({"_id": sub.get("plan")}) or {}
+    cycle = sub.get("billing_cycle") or "monthly"
+    yearly = cycle == "yearly"
+    lbl = "ετήσια" if yearly else "μηνιαία"
+    base = int(package_price(sub, pkg, cycle, _now()) or 0)
+    ex = await recurring_extras(db, sub, pkg, yearly)
+    parts = [{"key": f"pkg:{sub.get('plan')}:{cycle}", "amount": base,
+              "description": f"Συνδρομή RxVision «{pkg.get('name') or sub.get('plan')}» ({lbl})"}]
+    for x in ex.get("lines") or []:
+        amt = int(x.get("amount") or 0)
+        if amt <= 0:
+            continue
+        key = {"addon": f"addon:{x.get('key')}:{cycle}", "seats": "seats", "retention": "retention",
+               "sla": "sla"}.get(x.get("kind"))
+        if not key:
+            continue
+        desc = (f"Πρόσθετο RxVision «{x.get('name')}» ({lbl})" if x.get("kind") == "addon"
+                else f"{x.get('label')} ({lbl})")
+        parts.append({"key": key, "amount": amt, "description": desc})
+    return parts, pkg, includes_vat(pkg, sub)
+
+
+async def expansion_quote(db, tenant_id: str, add: int) -> dict:
+    """Πόσο κοστίζει ΤΩΡΑ η προσθήκη `add` φαρμακείων (αναλογικά έως τη λήξη της περιόδου) — ο πελάτης
+    το βλέπει ΠΡΙΝ πατήσει. Επίσης η μελλοντική χρέωση ανανέωσης για όλο το δίκτυο."""
+    from app.services.invoice_service import gross_from_price
+    sub = await db["subscriptions"].find_one({"tenant_id": tenant_id}) or {}
+    if is_branch(sub):
+        raise NetworkError("branch_cannot_expand")
+    add = int(add or 0)
+    cur = count(sub)
+    if add < 1 or cur + add > MAX_PHARMACIES:
+        raise NetworkError("invalid_count")
+    if not sub.get("plan") or sub.get("status") not in ("active", "past_due"):
+        raise NetworkError("subscription_not_active")
+    parts, pkg, inc_vat = await _per_pharmacy_parts(db, sub)
+    per_net = sum(p["amount"] for p in parts)
+    yearly = sub.get("billing_cycle") == "yearly"
+    period_days = 365 if yearly else 30
+    end = sub.get("current_period_end")
+    if end is not None and end.tzinfo is None:
+        end = end.replace(tzinfo=timezone.utc)
+    remaining = max(0, (end - _now()).days) if end else period_days
+    frac = min(1.0, max(0.0, remaining / period_days))
+    lines = [{**p, "unit": round(p["amount"] * frac), "qty": add} for p in parts]
+    net_now = sum(ln["unit"] * add for ln in lines)
+    country = ((await db["tenants"].find_one({"_id": tenant_id}, {"country": 1})) or {}).get("country")
+    return {"current": cur, "add": add, "new_count": cur + add, "remaining_days": remaining,
+            "per_pharmacy_net": per_net, "lines": lines, "net_now": net_now,
+            "gross_now": gross_from_price(net_now, inc_vat, country) if net_now else 0,
+            "renewal_net": per_net * (cur + add),
+            "renewal_gross": gross_from_price(per_net * (cur + add), inc_vat, country),
+            "period_end": end, "includes_vat": inc_vat}
+
+
+async def expand(db, *, tenant_id: str, user: dict, add: int, afm_mode: str = "same",
+                 billing_mode: str = "single", members: list | None = None) -> dict:
+    """Προσθήκη φαρμακείων: αναλογική χρέωση ΤΩΡΑ με την κάρτα της συνδρομής → νέες θέσεις στο δίκτυο
+    (ή δημιουργία δικτύου, αν το φαρμακείο ήταν μεμονωμένο) → παραστατικό(ά) ΑΝΑΛΥΤΙΚΑ."""
+    from app.services import billing_service, invoice_service
+    sub = await db["subscriptions"].find_one({"tenant_id": tenant_id}) or {}
+    net = await db[COLL].find_one({"head_tenant_id": tenant_id})
+    if net:
+        if not await can_manage(db, net, user):
+            raise NetworkError("network_owner_only")
+        afm_mode, billing_mode = net.get("afm_mode", "same"), net.get("billing_mode", "single")
+    elif not await is_owner(db, tenant_id, user):
+        raise NetworkError("network_owner_only")
+    afm_mode = "different" if afm_mode == "different" else "same"
+    billing_mode = "per_pharmacy" if (afm_mode == "different" and billing_mode == "per_pharmacy") else "single"
+    if not await billing_service.card_on_file(tenant_id):
+        raise NetworkError("card_required")
+    q = await expansion_quote(db, tenant_id, add)
+    rows = clean_members(q["add"] + 1, afm_mode, billing_mode, members) if afm_mode == "different" else []
+    if q["gross_now"] > 0:
+        res = await billing_service._charge_recurring(sub, q["gross_now"], tenant_id)
+        if not res.get("ok"):
+            raise NetworkError("charge_failed")
+    else:
+        res = {"order_id": None, "provider": sub.get("payment_provider")}
+    now = _now()
+    first_new = q["current"] + 1
+    new_slots = [{"n": first_new + i, "tenant_id": None, "status": "pending",
+                  **({"company": rows[i]} if rows and any(rows[i].values()) else {})} for i in range(q["add"])]
+    if net:
+        await db[COLL].update_one({"_id": net["_id"]}, {"$push": {"slots": {"$each": new_slots}},
+                                                        "$set": {"count": q["new_count"], "updated_at": now}})
+    else:
+        net = {"_id": uuid.uuid4().hex, "head_tenant_id": tenant_id, "owner_user_id": user.get("_id"),
+               "count": q["new_count"], "afm_mode": afm_mode, "billing_mode": billing_mode,
+               "slots": [{"n": 1, "tenant_id": tenant_id, "status": "active", "activated_at": now}] + new_slots,
+               "created_at": now, "updated_at": now, "converted_from_single": True}
+        await db[COLL].insert_one(net)
+        await db["tenants"].update_one({"_id": tenant_id}, {"$set": {"network_id": net["_id"], "network_role": "head"}})
+    await db["subscriptions"].update_one({"tenant_id": tenant_id}, {"$set": {"network_count": q["new_count"]}})
+    # Παραστατικά: ό,τι αγόρασε ΑΝΑΛΥΤΙΚΑ ([[rule-invoice-shows-everything]]) — ανά νέο φαρμακείο στο ΑΦΜ
+    # του αν ζητήθηκε ξεχωριστή τιμολόγηση, αλλιώς ένα με ποσότητα = πλήθος νέων φαρμακείων.
+    if q["gross_now"] > 0:
+        pay = {"method": "card", "provider": res.get("provider"), "transaction_id": res.get("order_id")}
+        end_txt = invoice_service.fmt_d(q["period_end"]) if q.get("period_end") else ""
+        desc = (f"Προσθήκη {q['add']} φαρμακείων στο δίκτυο RxVision — αναλογικά {q['remaining_days']} ημέρες"
+                f"{(' έως ' + end_txt) if end_txt else ''}")
+        if billing_mode == "per_pharmacy":
+            share, rest = divmod(q["gross_now"], q["add"])
+            for i, s in enumerate(new_slots):
+                comp = s.get("company") or {}
+                await invoice_service.create_for_payment(
+                    tenant_id=tenant_id, kind="extra", gross_cents=share + (rest if i == 0 else 0),
+                    description=f"{desc} — φαρμακείο «{comp.get('title') or comp.get('name') or s['n']}»",
+                    payment=pay, customer=_customer(comp, {}), ref_suffix=f"#{s['n']}",
+                    lines=[{**ln, "qty": 1} for ln in q["lines"]])
+        else:
+            await invoice_service.create_for_payment(tenant_id=tenant_id, kind="extra",
+                                                     gross_cents=q["gross_now"], description=desc,
+                                                     payment=pay, lines=q["lines"])
+    await sync_branches(db, tenant_id)
+    return {"ok": True, "network_id": net["_id"], "count": q["new_count"], "charged": q["gross_now"],
+            "new_slots": [s["n"] for s in new_slots]}
+
+
+async def schedule_reduce(db, *, tenant_id: str, user: dict, new_count: int) -> dict:
+    """Λιγότερα φαρμακεία ΑΠΟ ΤΗΝ ΕΠΟΜΕΝΗ ΑΝΑΝΕΩΣΗ. Μόνο θέσεις που δεν έχουν ενεργοποιηθεί."""
+    net = await db[COLL].find_one({"head_tenant_id": tenant_id})
+    if not net or not await can_manage(db, net, user):
+        raise NetworkError("network_owner_only")
+    active = sum(1 for s in net["slots"] if s.get("tenant_id"))
+    new_count = int(new_count or 0)
+    if new_count < max(1, active) or new_count >= int(net["count"]):
+        raise NetworkError("invalid_count")
+    await db[COLL].update_one({"_id": net["_id"]}, {"$set": {"pending_count": new_count, "updated_at": _now()}})
+    return {"ok": True, "pending_count": new_count, "active": active}
+
+
+async def apply_due_reduction(db, tenant_id: str) -> bool:
+    """Στην ανανέωση (ΠΡΙΝ τη χρέωση): εφαρμόζει μειωμένο πλήθος — βγάζει τις ΚΕΝΕΣ θέσεις από το τέλος."""
+    net = await db[COLL].find_one({"head_tenant_id": tenant_id, "pending_count": {"$exists": True}})
+    if not net:
+        return False
+    target = max(1, int(net["pending_count"]))
+    slots = sorted(net["slots"], key=lambda s: s["n"])
+    keep, drop = [], len(slots) - target
+    for s in reversed(slots):
+        if drop > 0 and not s.get("tenant_id"):
+            drop -= 1
+            continue
+        keep.append(s)
+    keep.reverse()
+    for i, s in enumerate(keep, start=1):      # συνεχής αρίθμηση θέσεων
+        s["n"] = i
+    n = len(keep)
+    await db[COLL].update_one({"_id": net["_id"]}, {"$set": {"slots": keep, "count": n, "updated_at": _now()},
+                                                    "$unset": {"pending_count": ""}})
+    await db["subscriptions"].update_one({"tenant_id": tenant_id}, {"$set": {"network_count": n}})
+    return True
