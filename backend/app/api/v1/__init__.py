@@ -10,6 +10,7 @@ from app.api.v1.routers import (
     admin,
     admin_leads,
     nav,
+    network,
     advisor,
     announcements,
     auth,
@@ -71,6 +72,7 @@ api_router.include_router(access.router, prefix="/access", tags=["access"])
 api_router.include_router(access_exports.router, prefix="/access", tags=["access"])
 api_router.include_router(calendar.router, prefix="/calendar", tags=["calendar"])
 api_router.include_router(onboarding.router, prefix="/onboarding", tags=["onboarding"])
+api_router.include_router(network.router, prefix="/network", tags=["network"])
 api_router.include_router(public_config.router, prefix="/config", tags=["public"])
 # Δημόσιος σύνδεσμος «νέος κωδικός ΗΔΥΚΑ» από SMS/email (χωρίς σύνδεση· token μίας χρήσης)
 api_router.include_router(hdika_link.router, prefix="/hdika-link", tags=["public"])

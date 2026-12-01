@@ -911,6 +911,26 @@ export const HELP: Record<string, Help> = {
     ],
     manual: "🎁 Κάρτες Πιστότητας",
   },
+  "/settings/network": {
+    title: "Δίκτυο φαρμακείων",
+    title_en: "Pharmacy network",
+    intro: "Πόσα φαρμακεία καλύπτει η συνδρομή σου και ποια έχεις ενεργοποιήσει.",
+    intro_en: "How many pharmacies your subscription covers and which ones you have activated.",
+    logic: "Στην εγγραφή διάλεξες «Δίκτυο φαρμακείων» και πλήθος. Πληρώνεις μία φορά για όλα και παίρνεις ένα παραστατικό, με ποσότητα όσα και τα φαρμακεία. Κάθε φαρμακείο είναι ξεχωριστό: δικά του δεδομένα, δικοί του κωδικοί ΗΔΥΚΑ, δικοί του χρήστες. Πακέτο, πρόσθετα και ημερομηνία ανανέωσης είναι κοινά για όλα. Αλλαγές πακέτου, προσθέτων ή χρηστών γίνονται για όλο το δίκτυο μαζί, μέσω της υποστήριξης.",
+    logic_en: "At signup you chose “Pharmacy network” and a number. You pay once for all of them and get one invoice, with quantity equal to the number of pharmacies. Each pharmacy is separate: its own data, its own ΗΔΥΚΑ credentials, its own users. Package, add-ons and renewal date are shared. Changes to package, add-ons or users apply to the whole network, through support.",
+    how: [
+      "Πάτα «Ενεργοποίηση» σε μια κενή θέση και γράψε όνομα και διεύθυνση του φαρμακείου.",
+      "Πάτα «Σύνδεση ΗΔΥΚΑ»: μπαίνεις στο φαρμακείο αυτό και βάζεις τους κωδικούς ΗΔΥΚΑ ΤΟΥ. Κάθε φαρμακείο ΗΔΥΚΑ συνδέεται μόνο μία φορά.",
+      "Πάτα «Χρήστες» και φτιάξε λογαριασμούς για το προσωπικό του. Στον υπεύθυνο δώσε ρόλο διαχειριστή, όχι ιδιοκτήτη, για να βλέπει μόνο το δικό του φαρμακείο.",
+      "Αλλάζεις φαρμακείο όποτε θέλεις από τον επιλογέα πάνω δεξιά.",
+    ],
+    how_en: [
+      "Press “Activate” on an empty slot and enter the pharmacy's name and address.",
+      "Press “ΗΔΥΚΑ connection”: you enter that pharmacy and add ITS ΗΔΥΚΑ credentials. Each ΗΔΥΚΑ pharmacy connects only once.",
+      "Press “Users” and create accounts for its staff. Give the manager the administrator role, not owner, so they see only their own pharmacy.",
+      "Switch pharmacy any time from the selector at the top right.",
+    ],
+  },
   "/settings/api-keys": {
     title: "Κλειδιά API",
     title_en: "API keys",

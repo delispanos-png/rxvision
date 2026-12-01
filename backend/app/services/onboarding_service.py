@@ -66,7 +66,8 @@ class OnboardingService:
                        revolut_customer_id: str | None = None,
                        reactivate_tenant_id: str | None = None,
                        accepted_terms: bool | None = None,
-                       terms_version: str | None = None) -> dict:
+                       terms_version: str | None = None,
+                       network_count: int = 1) -> dict:
         """Δημιουργεί tenant + συνδρομή + owner + tokens. activate=True → ΠΛΗΡΩΜΕΝΗ, ενεργή συνδρομή
         (χωρίς trial· κάρτα αποθηκευμένη μέσω viva_transaction_id). activate=False → legacy trial.
         reactivate_tenant_id → ΔΕΝ φτιάχνει νέο tenant· επαναφέρει ΥΠΑΡΧΟΝΤΑ (ληγμένο/trial) σε ενεργή
@@ -142,6 +143,8 @@ class OnboardingService:
         if addon_overrides:   # entitlement = tenant module overrides (same gating as everywhere)
             await db["tenants"].update_one({"_id": tid}, {"$set": {f"modules.{k}": v for k, v in addon_overrides.items()}})
         price_total = int(price) + sla_price + extra_total + addons_total
+        from app.services import network_service
+        network_count = network_service.clamp_count(network_count) if activate else 1
         sub_fields = {
             "plan": package_code or "free_trial",
             "status": "active" if activate else ("trialing" if trial_days else "active"),
@@ -152,7 +155,9 @@ class OnboardingService:
             "addons": chosen_addons, "addons_total": addons_total,
             # cost analysis as agreed at signup (cents, for the chosen cycle)
             "sla_price": sla_price, "extra_users": extra_users, "extra_user_rate": extra_rate,
-            "extra_users_total": extra_total, "price_total": price_total,
+            "extra_users_total": extra_total,
+            # Δίκτυο: η ΜΙΑ συνδρομή του κεντρικού πληρώνει για όλα (network_service) — σύνολο × πλήθος
+            "price_total": price_total * network_count, "network_count": network_count,
             "modules_included": (pkg or {}).get("modules") or _MODULES,
             "limits": {"pharmacies": 1, "history_months": 36, "api_sync": True},
             "current_period_end": _now() + timedelta(days=period_days),
@@ -195,6 +200,10 @@ class OnboardingService:
                 "created_at": _now(), "updated_at": _now(),
             })
 
+        if network_count > 1 and not reactivating:
+            owner = await db["users"].find_one({"email": email, "tenant_id": tid}, {"_id": 1})
+            await network_service.create(db, head_tid=tid, owner_user_id=(owner or {}).get("_id"),
+                                         n=network_count, same_afm=True)
         tokens = await AuthService().login(email, password, None)
         return {
             "tenant_id": tid, "country": country, "reactivated": reactivating,
@@ -240,7 +249,8 @@ class OnboardingService:
         return await shared_db()["pending_registrations"].find_one({"_id": pending_id})
 
     async def price_parts(self, *, package_code: str | None, billing_cycle: str | None,
-                          sla: str | None, seats: int | None, addons: list[str] | None) -> dict:
+                          sla: str | None, seats: int | None, addons: list[str] | None,
+                          network_count: int = 1) -> dict:
         """ΕΝΑΣ υπολογισμός τιμής νέας συνδρομής (καθαρά ποσά) — για τη χρέωση ΚΑΙ για την
         προεπισκόπηση προσφοράς, ώστε ό,τι βλέπει ο πελάτης να είναι ό,τι πληρώνει."""
         db = shared_db()
@@ -268,18 +278,23 @@ class OnboardingService:
                 if a:
                     addon_prices[aid] = int(a.get("price_yearly" if yearly else "price_monthly", 0) or 0)
                     addons_total += addon_prices[aid]
-        return {"pkg": pkg, "package_net": price, "total_net": price + sla_price + extra_total + addons_total,
-                "seats": chosen_seats, "sla": sla_code, "addon_prices": addon_prices,
-                "includes_vat": bool((pkg or {}).get("price_includes_vat"))}
+        # Δίκτυο φαρμακείων: ίδιο πακέτο/πρόσθετα για ΟΛΑ → κάθε ποσό × πλήθος (network_service)
+        from app.services.network_service import clamp_count
+        n = clamp_count(network_count)
+        return {"pkg": pkg, "package_net": price * n,
+                "total_net": (price + sla_price + extra_total + addons_total) * n,
+                "seats": chosen_seats, "sla": sla_code, "addon_prices": {k: v * n for k, v in addon_prices.items()},
+                "includes_vat": bool((pkg or {}).get("price_includes_vat")), "network_count": n}
 
     async def offer(self, *, package_code: str | None, billing_cycle: str | None, sla: str | None,
                     seats: int | None, addons: list[str] | None, country: str, afm: str,
-                    owner_email: str, promo_code: str | None, referral_code: str | None) -> dict:
+                    owner_email: str, promo_code: str | None, referral_code: str | None,
+                    network_count: int = 1) -> dict:
         """Ποιες προσφορές ισχύουν για αυτή την εγγραφή και πόσο κάνει τελικά (με ΦΠΑ)."""
         from app.services import promotions
         from app.services.invoice_service import gross_from_price
         parts = await self.price_parts(package_code=package_code, billing_cycle=billing_cycle,
-                                       sla=sla, seats=seats, addons=addons)
+                                       sla=sla, seats=seats, addons=addons, network_count=network_count)
         existing = await self.reactivation_target(owner_email, afm) if (owner_email or afm) else None
         reactivate_tid = existing["tenant_id"] if existing and not existing["blocked"] else None
         q = await promotions.quote_signup(
@@ -302,7 +317,8 @@ class OnboardingService:
                              billing_cycle: str | None, sla: str | None, seats: int | None,
                              addons: list[str] | None, payment_method: str,
                              accepted_terms: bool = False, terms_version: str | None = None,
-                             promo_code: str | None = None, referral_code: str | None = None) -> dict:
+                             promo_code: str | None = None, referral_code: str | None = None,
+                             network_count: int = 1) -> dict:
         """Προσωρινή εγγραφή ΠΡΙΝ την πληρωμή — ΔΕΝ δημιουργεί λογαριασμό. Επιστρέφει {pending_id,
         amount_cents}. Ο λογαριασμός υλοποιείται με `materialize()` μετά την επιβεβαίωση πληρωμής."""
         country = (country or "GR").upper()
@@ -320,8 +336,11 @@ class OnboardingService:
                 raise OnboardingError("email_already_registered")
             reactivate_tid = existing["tenant_id"]
         parts = await self.price_parts(package_code=package_code, billing_cycle=billing_cycle,
-                                       sla=sla, seats=seats, addons=addons)
+                                       sla=sla, seats=seats, addons=addons, network_count=network_count)
         pkg, chosen_seats, sla_code = parts["pkg"], parts["seats"], parts["sla"]
+        if parts["network_count"] > 1 and reactivate_tid:
+            # Δίκτυο = ΝΕΟΣ λογαριασμός· η επανενεργοποίηση υπάρχοντος φαρμακείου δεν γίνεται δίκτυο εδώ
+            raise OnboardingError("network_not_for_reactivation")
         # Η δοκιμή δίνεται ΜΟΝΟ από εξουσιοδοτημένο άτομο (adminpanel), ΠΟΤΕ από δημόσια εγγραφή
         is_trial = False
         if parts["total_net"] <= 0 or int((pkg or {}).get("trial_days") or 0) > 0:
@@ -363,6 +382,7 @@ class OnboardingService:
             "owner_email": owner_email, "owner_name": owner_name, "company": company or {},
             "package_code": package_code, "billing_cycle": billing_cycle or "monthly", "sla": sla_code,
             "seats": chosen_seats, "addons": addons or [], "payment_method": payment_method,
+            "network_count": parts["network_count"],
             "amount_cents": amount, "created_at": _now(),
             "accepted_terms": bool(accepted_terms), "terms_version": terms_version,
             "terms_accepted_at": _now() if accepted_terms else None,
@@ -524,7 +544,8 @@ class OnboardingService:
             viva_transaction_id=p.get("viva_transaction_id"),
             card_provider=p.get("card_provider"), revolut_customer_id=p.get("revolut_customer_id"),
             reactivate_tenant_id=p.get("reactivate_tenant_id"),
-            accepted_terms=p.get("accepted_terms"), terms_version=p.get("terms_version"))
+            accepted_terms=p.get("accepted_terms"), terms_version=p.get("terms_version"),
+            network_count=int(p.get("network_count") or 1))
         await db["pending_registrations"].update_one(
             {"_id": pending_id}, {"$set": {"status": "completed",
                                            "completed_tenant_id": res["tenant_id"], "completed_at": _now()}})

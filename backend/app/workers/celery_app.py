@@ -330,6 +330,11 @@ celery_app.conf.beat_schedule = {
     },
     # Κουπόνια που η ΗΔΥΚΑ κρέμασε ΑΡΓΟΤΕΡΑ από την εκτέλεση (coupon_refresh) — ανά 3 ώρες, ελαφρύ:
     # αγγίζει ΜΟΝΟ εγγραφές με coupons_stale (δεκάδες σε όλη την πλατφόρμα).
+    # Δίκτυα φαρμακείων: υποκαταστήματα = καθρέφτης του κεντρικού (δίχτυ ασφαλείας πίσω από τα hooks)
+    "sync-networks": {
+        "task": "app.workers.billing.sync_networks",
+        "schedule": crontab(minute="*/10"),
+    },
     "refresh-stale-coupons": {
         "task": "app.workers.ingestion.refresh_stale_coupons",
         "schedule": crontab(minute=50, hour="*/3"),

@@ -141,6 +141,12 @@ async def start_renewal(tenant_id: str, package_code: str, billing_cycle: str = 
     if _locked:          # ειδική προσφορά σε ισχύ: ανανέωση μόνο στο ίδιο πακέτο
         return {"ok": False, "error": "offer_locked", "package": _locked.get("package"),
                 "until": _locked.get("until")}
+    from app.services import network_service
+    if network_service.is_branch(_sub0):
+        return {"ok": False, "error": "network_managed", "message": network_service.NETWORK_MANAGED_MSG}
+    _nf = network_service.count(_sub0)
+    if _nf > 1 and package_code != _sub0.get("plan"):
+        return {"ok": False, "error": "network_managed", "message": network_service.NETWORK_MANAGED_MSG}
     amount = package_price(_sub0, pkg, billing_cycle, _now()) if _sub0.get("price_lock") \
         else int(pkg.get("price_yearly" if yearly else "price_monthly", 0) or 0)
     # Ειδική προσφορά όπου το πακέτο το πληρώνει ο χορηγός (ή είναι δωρεάν): πληρώνονται μόνο τα πρόσθετα
@@ -154,6 +160,9 @@ async def start_renewal(tenant_id: str, package_code: str, billing_cycle: str = 
     # ο πελάτης βλέπει πρώτα την ανάλυση και επιβεβαιώνει (το coupon αφορά μόνο το πακέτο)
     sub = await db["subscriptions"].find_one({"tenant_id": tenant_id}) or {"tenant_id": tenant_id}
     extras = await recurring_extras(db, sub, pkg, yearly)
+    if _nf > 1:        # δίκτυο: πακέτο και ό,τι επαναλαμβάνεται × πλήθος φαρμακείων
+        amount *= _nf
+        extras = {**extras, **{k: extras[k] * _nf for k in ("addons", "retention", "seats", "sla", "total")}}
     if amount + extras["total"] <= 0:
         return {"ok": False, "error": "nothing_to_pay"}     # η προσφορά ανοίγει μόνη της την περίοδο
     # καθαρό → χρεώσιμο ΜΕ ΦΠΑ (αν οι τιμές είναι καθαρές)
@@ -247,10 +256,10 @@ def monthly_value(sub: dict | None) -> int:
     adminpanel. Πριν (6 σημεία): `τιμή × limits.pharmacies` — όπου το `limits.pharmacies` είναι στην πράξη
     οι ΘΕΣΕΙΣ χρηστών (×4 για πελάτη με 4 χρήστες) και η τιμή ετήσιου πελάτη είναι η ΕΤΗΣΙΑ (×12)."""
     sub = sub or {}
-    if sub.get("complimentary"):
-        return 0
+    if sub.get("complimentary") or sub.get("network_head"):
+        return 0                                  # υποκατάστημα δικτύου: το πληρώνει το κεντρικό (× πλήθος)
     total = (int(sub.get("price_per_pharmacy") or 0) + int(sub.get("addons_total") or 0)
-             + int(sub.get("sla_price") or 0))
+             + int(sub.get("sla_price") or 0)) * max(1, int(sub.get("network_count") or 1))
     return round(total / 12) if sub.get("billing_cycle") == "yearly" else total
 
 
@@ -334,7 +343,11 @@ async def next_charge(db, sub: dict) -> dict:
     base = package_price(sub, pkg, "yearly" if yearly else "monthly", _aware(sub.get("current_period_end") or _now()))
     lines = [{"kind": "package", "label": f"Πακέτο {(pkg or {}).get('name') or sub.get('plan_name') or sub.get('plan') or ''}"
               f" ({'ετήσια' if yearly else 'μηνιαία'})", "amount": base}] + ex["lines"]
-    net = base + ex["total"]
+    from app.services.network_service import count as _net_count
+    nf = _net_count(sub)
+    if nf > 1:          # δίκτυο: κάθε γραμμή × πλήθος φαρμακείων
+        lines = [{**ln, "label": f"{ln['label']} × {nf} φαρμακεία", "amount": ln["amount"] * nf} for ln in lines]
+    net = (base + ex["total"]) * nf
     country = ((await db["tenants"].find_one({"_id": sub.get("tenant_id")}, {"country": 1})) or {}).get("country")
     gross = 0 if sub.get("complimentary") else gross_from_price(net, includes_vat(pkg, sub), country)
     return {"lines": lines, "net": net, "vat": max(0, gross - net) if gross else 0, "gross": gross,
@@ -410,6 +423,8 @@ async def complete_renewal(tenant_id: str, viva_transaction_id: str, provider: s
                      f"περίοδος {invoice_service.fmt_d(base)} έως "
                      f"{invoice_service.fmt_d(base + (timedelta(days=365) if yearly else timedelta(days=30)))}"),
         payment={"method": "card", "provider": provider, "transaction_id": viva_transaction_id})
+    from app.services.network_service import sync_branches   # δίκτυο: νέα περίοδος και στα υποκαταστήματα
+    await sync_branches(db, tenant_id)
 
 
 # Καταστάσεις πληρωμής που σημαίνουν «υπάρχει αποθηκευμένη κάρτα που μπορούμε να χρεώσουμε off-session».
@@ -477,6 +492,9 @@ async def status(tenant_id: str) -> dict:
         "currency": sub.get("currency", CURRENCY),
         "card_on_file": on_file,
         "complimentary": bool(sub.get("complimentary")),   # δωρεάν πελάτης → δεν χρειάζεται κάρτα
+        # δίκτυο: το υποκατάστημα χρεώνεται ΜΕΣΩ του κεντρικού (καμία κάρτα/ανανέωση εδώ)· το κεντρικό × πλήθος
+        "network_branch": bool(sub.get("network_head")),
+        "network_count": int(sub.get("network_count") or 1),
         # τιμή κλειδωμένη από προωθητική ενέργεια (βλ. package_price)
         "price_lock_until": _iso((sub.get("price_lock") or {}).get("until")),
         "active_provider": active,                         # πού θα πάει μια ΝΕΑ κάρτα
@@ -547,6 +565,8 @@ async def lock_unpaid(tenant_id: str, *, due_from: datetime, amount: int = 0, re
                           f"απλήρωτη από {due_from.strftime('%d/%m/%Y')} ({int(amount or 0)/100:.2f} €). {reason}"[:600])
     except Exception:  # noqa: BLE001
         pass
+    from app.services.network_service import sync_branches   # δίκτυο: κλειδώνουν και τα υποκαταστήματα
+    await sync_branches(db, tenant_id)
     return True
 
 
@@ -710,7 +730,8 @@ async def bill_due() -> dict:
             # το κλείδωμα τιμής έληξε → από εδώ και πέρα ο τιμοκατάλογος
             await db["subscriptions"].update_one({"tenant_id": tid}, {
                 "$set": {"price_per_pharmacy": _base}, "$unset": {"price_lock": ""}})
-        net_total = _base + _ex["total"]
+        from app.services.network_service import count as _net_count
+        net_total = (_base + _ex["total"]) * _net_count(sub)     # δίκτυο: ΜΙΑ χρέωση για όλα τα φαρμακεία
         if net_total <= 0:
             continue
         from app.services import invoice_service
@@ -758,6 +779,8 @@ async def _renewal_charged(db, sub: dict, amount: int, now: datetime, res: dict)
                      f"{invoice_service.fmt_d(now)} έως {invoice_service.fmt_d(_period_end(cycle, now))}"),
         payment={"method": "card", "provider": res.get("provider", "revolut"),
                  "transaction_id": res.get("order_id")})
+    from app.services.network_service import sync_branches   # δίκτυο: νέα περίοδος και στα υποκαταστήματα
+    await sync_branches(db, tid)
 
 
 async def _grace_cfg() -> tuple[int, int]:
@@ -780,7 +803,8 @@ async def expire_overdue() -> dict:
     trial_grace, active_grace = await _grace_cfg()
     # δωρεάν πελάτες δεν χρεώνονται & δεν λήγουν ποτέ (χαρακτηρισμένοι στη συνδρομή)
     no_card = {"revolut_customer_id": None, "viva_transaction_id": None,
-               "complimentary": {"$ne": True}}
+               "complimentary": {"$ne": True},
+               "network_head": {"$exists": False}}     # υποκαταστήματα: ακολουθούν το κεντρικό (sync_all)
     expired = graced = 0
     # 1) Δοκιμαστικές → λήξη άμεσα (grace 0 by default)
     async for sub in db["subscriptions"].find({  # tenant-ok: beat χρεώσεων — όλες οι συνδρομές
@@ -802,6 +826,8 @@ async def expire_overdue() -> dict:
             await db["subscriptions"].update_one({"tenant_id": sub["tenant_id"]}, {"$set": {
                 "status": "past_due", "payment_status": "past_due"}})   # μπαίνει σε περιθώριο
             graced += 1
+    from app.services.network_service import sync_all
+    await sync_all(db)
     return {"expired": expired, "graced": graced, "trial_grace": trial_grace, "active_grace": active_grace}
 
 
@@ -1040,6 +1066,7 @@ async def subscription_reminders() -> dict:
     async for sub in db["subscriptions"].find({  # tenant-ok: beat χρεώσεων — όλες οι συνδρομές
             "status": {"$in": ["trial", "trialing", "active", "past_due", "expired"]},
             "complimentary": {"$ne": True},       # δωρεάν πελάτης: καμία «λήγει/έληξε» ειδοποίηση
+            "network_head": {"$exists": False},   # υποκατάστημα δικτύου: ειδοποιείται μόνο το κεντρικό
             "current_period_end": {"$ne": None}}):
         pend = sub.get("current_period_end")
         if not pend:

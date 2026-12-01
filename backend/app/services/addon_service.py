@@ -315,6 +315,9 @@ async def activate(tenant_id: str, addon_id: str) -> dict:
     if not a:
         return {"ok": False, "error": "unknown_addon"}
     sub = await db["subscriptions"].find_one({"tenant_id": tenant_id}) or {}
+    from app.services import network_service as _ns     # δίκτυο: αλλαγές μόνο κεντρικά (Φάση 1)
+    if _ns.guard_self_service(sub):
+        return {"ok": False, "error": "network_managed", "message": _ns.NETWORK_MANAGED_MSG}
     if addon_id in set(sub.get("modules_included", []) or []):
         return {"ok": False, "error": "included_in_plan"}
     if addon_id in set(sub.get("addons", []) or []):
@@ -394,6 +397,9 @@ async def schedule_removal(tenant_id: str, addon_id: str, by: str | None = None)
     (δοκιμή/χωρίς περίοδο) → αμέσως, γιατί δεν υπάρχει πληρωμένο διάστημα να «κρατήσει»."""
     db = shared_db()
     sub = await db["subscriptions"].find_one({"tenant_id": tenant_id}) or {}
+    from app.services import network_service as _ns     # δίκτυο: αλλαγές μόνο κεντρικά (Φάση 1)
+    if _ns.guard_self_service(sub):
+        return {"ok": False, "error": "network_managed", "message": _ns.NETWORK_MANAGED_MSG}
     if addon_id not in set(sub.get("addons", []) or []):
         return await deactivate(tenant_id, addon_id)
     end = sub.get("current_period_end")

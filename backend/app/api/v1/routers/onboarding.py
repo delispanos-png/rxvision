@@ -61,6 +61,8 @@ class IntentIn(BaseModel):
     terms_version: str | None = Field(None, max_length=40)
     promo_code: str | None = Field(None, max_length=24)
     referral_code: str | None = Field(None, max_length=24)
+    # Δίκτυο φαρμακείων: πόσα φαρμακεία καλύπτει η εγγραφή (1 = μεμονωμένο· network_service.MAX_PHARMACIES)
+    network_count: int = Field(1, ge=1, le=50)
 
 
 class OfferIn(BaseModel):
@@ -74,6 +76,8 @@ class OfferIn(BaseModel):
     owner_email: str | None = Field(None, max_length=200)
     promo_code: str | None = Field(None, max_length=24)
     referral_code: str | None = Field(None, max_length=24)
+    # Δίκτυο φαρμακείων: πόσα φαρμακεία καλύπτει η εγγραφή (1 = μεμονωμένο· network_service.MAX_PHARMACIES)
+    network_count: int = Field(1, ge=1, le=50)
 
 
 class CompleteIn(BaseModel):
@@ -123,7 +127,7 @@ async def offers(body: OfferIn):
         package_code=body.package_code, billing_cycle=body.billing_cycle, sla=body.sla, seats=body.seats,
         addons=body.addons, country=body.country, afm=(body.afm or "").strip(),
         owner_email=(body.owner_email or "").strip(), promo_code=body.promo_code,
-        referral_code=body.referral_code)
+        referral_code=body.referral_code, network_count=body.network_count)
     from app.services import promotions
     names = await promotions._module_names()
     return {"promotions": [{"name": p["name"], "public_text": p["public_text"],
@@ -157,7 +161,8 @@ async def register_intent(body: IntentIn):
             sla=body.sla, seats=body.seats, addons=body.addons,
             payment_method=body.payment_method,
             accepted_terms=body.accepted_terms, terms_version=body.terms_version,
-            promo_code=body.promo_code, referral_code=body.referral_code)
+            promo_code=body.promo_code, referral_code=body.referral_code,
+            network_count=body.network_count)
     except OnboardingError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail={"error": str(exc)})
     pid = pending["pending_id"]

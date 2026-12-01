@@ -148,6 +148,9 @@ async def change_seats(tenant_id: str, new_seats: int) -> dict:
     sub, pkg = await _load(tenant_id)
     if not sub:
         raise SeatError("no_subscription")
+    from app.services.network_service import guard_self_service   # δίκτυο: αλλαγές μόνο κεντρικά
+    if guard_self_service(sub):
+        raise SeatError("network_managed")
     yearly = sub.get("billing_cycle") == "yearly"
     included = _included(pkg)
     cur = int(sub.get("seats") or included)

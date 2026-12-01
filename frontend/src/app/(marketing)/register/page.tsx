@@ -112,6 +112,10 @@ export default function RegisterWizard() {
   const [referralCode, setReferralCode] = useState("");
   const [promoCode, setPromoCode] = useState("");
   const [offer, setOffer] = useState<Offer | null>(null);
+  // Δίκτυο φαρμακείων (01/12/2026): μία εγγραφή/πληρωμή για N φαρμακεία ίδιου ΑΦΜ — ίδιο πακέτο για όλα
+  const [regType, setRegType] = useState<"single" | "network">("single");
+  const [netCount, setNetCount] = useState(2);
+  const [netAfm, setNetAfm] = useState<"same" | "different">("same");
 
   useEffect(() => {
     // Optional deep-link preselect from the marketing site: /register?package=pro (alias: ?plan=).
@@ -163,7 +167,9 @@ export default function RegisterWizard() {
   const availAddons = addonCat.filter((a) => pkgAddonIds.includes(a._id) && !(pkg?.modules ?? []).includes(a._id));
   const addonsTotal = availAddons.filter((a) => selAddons.includes(a._id))
     .reduce((s, a) => s + ((yearly ? a.price_yearly : a.price_monthly) ?? 0), 0);
-  const price = basePrice + slaPrice + extraTotal + addonsTotal;   // καθαρό σύνολο (αν οι τιμές είναι καθαρές)
+  const nPh = regType === "network" && company.country !== "CY" ? Math.max(2, Math.min(50, netCount || 2)) : 1;
+  const perPharmacy = basePrice + slaPrice + extraTotal + addonsTotal;   // καθαρό ανά φαρμακείο
+  const price = perPharmacy * nPh;   // καθαρό σύνολο (αν οι τιμές είναι καθαρές)· δίκτυο = × πλήθος
   // ΦΠΑ: οι τιμές πακέτων είναι καθαρές → προσθέτουμε ΦΠΑ χώρας· η ΤΕΛΙΚΗ τιμή (gross) χρεώνεται στην κάρτα
   const vatRate = company.country === "CY" ? 19 : 24;
   const incVat = !!pkg?.price_includes_vat;
@@ -179,11 +185,12 @@ export default function RegisterWizard() {
       api<Offer>("/onboarding/offers", { method: "POST", body: JSON.stringify({
         package_code: pkgCode, billing_cycle: billing, country: company.country, sla: sla || undefined, seats,
         addons: selAddons, afm: company.afm || undefined, owner_email: admin.email || undefined,
-        referral_code: referralCode.trim() || undefined, promo_code: promoCode.trim() || undefined }) })
+        referral_code: referralCode.trim() || undefined, promo_code: promoCode.trim() || undefined,
+        network_count: nPh }) })
         .then(setOffer).catch(() => setOffer(null));
     }, 400);
     return () => clearTimeout(id);
-  }, [pkgCode, billing, sla, seats, selAddons, company.country, company.afm, admin.email, referralCode, promoCode]);
+  }, [pkgCode, billing, sla, seats, selAddons, company.country, company.afm, admin.email, referralCode, promoCode, nPh]);
   // when the package changes: default seats to 1 (base), drop add-ons now bundled in the plan,
   // and switch the billing cycle if not offered. Ο πελάτης ανεβάζει έξτρα χρήστες χειροκίνητα (χρεώσιμοι).
   useEffect(() => {
@@ -267,7 +274,7 @@ export default function RegisterWizard() {
   // Ελλάδα: 9 ψηφία + ψηφίο ελέγχου ΑΑΔΕ (ίδιο με `utils/afm.py`)· Κύπρος: απλώς συμπληρωμένο.
   const afmOk = company.country === "CY" ? company.afm.trim().length > 0 : validAfm(company.afm);
   const step0ok = company.name.trim().length > 1 && company.email.includes("@") && afmOk;
-  const step1ok = !!pkgCode;
+  const step1ok = !!pkgCode && (regType === "single" || (nPh >= 2 && netAfm === "same"));
   const ownerInfoOk = !!admin.full_name.trim() && admin.email.includes("@");   // κωδικός ΟΧΙ εδώ
   const canNext = step === STEP.COMPANY ? (step0ok && acceptedTerms) : step === STEP.PACKAGE ? step1ok : step === STEP.OWNER ? ownerInfoOk : true;
 
@@ -345,7 +352,7 @@ export default function RegisterWizard() {
           pharmacy_name: company.title || company.name, country: company.country,
           owner_email: admin.email, owner_name: admin.full_name,
           company, package_code: pkgCode || "standard", billing_cycle: billing, sla: sla || undefined,
-          seats, payment_method: payMethod, addons: selAddons,
+          seats, payment_method: payMethod, addons: selAddons, network_count: nPh,
           card_provider: payChoice === "card_revolut" ? "revolut" : payChoice === "card_viva" ? "viva" : undefined,
           accepted_terms: acceptedTerms, terms_version: TERMS_VERSION,
           referral_code: referralCode.trim() || undefined, promo_code: promoCode.trim() || undefined,
@@ -578,6 +585,38 @@ export default function RegisterWizard() {
             {step === 1 && (
               <div className="space-y-5">
                 <h2 className="text-xl font-bold text-slate-900">Πακέτο Συνδρομής</h2>
+                {company.country !== "CY" && <div>
+                  <label className={label}>Η εγγραφή αφορά</label>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {([["single", "Ένα φαρμακείο", "Μία συνδρομή για ένα φαρμακείο."],
+                       ["network", "Δίκτυο φαρμακείων", "Πολλά φαρμακεία (π.χ. υποκαταστήματα): μία πληρωμή, ένα παραστατικό, ίδιο πακέτο για όλα."]] as const).map(([v, t1, t2]) => (
+                      <button key={v} type="button" onClick={() => setRegType(v)} className={`rounded-xl border-2 p-3 text-left transition ${regType === v ? "border-brand-400 bg-brand-50/50" : "border-slate-200 hover:border-slate-300"}`}>
+                        <div className="flex items-center justify-between font-semibold text-slate-900">{t1}{regType === v && <Check className="h-4 w-4 text-brand-600" />}</div>
+                        <div className="mt-0.5 text-xs text-slate-500">{t2}</div>
+                      </button>
+                    ))}
+                  </div>
+                  {regType === "network" && (
+                    <div className="mt-3 space-y-3 rounded-xl border border-brand-100 bg-brand-50/40 p-3">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <label className="text-sm font-medium text-slate-700" htmlFor="netCount">Πόσα φαρμακεία;</label>
+                        <input id="netCount" type="number" min={2} max={50} value={netCount}
+                          onChange={(e) => setNetCount(Math.max(0, Math.min(50, Number(e.target.value) || 0)))}
+                          className="w-24 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-brand-500 focus:outline-none" />
+                        <span className="text-xs text-slate-500">μαζί με αυτό που γράφετε τώρα (το κεντρικό)</span>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <button type="button" onClick={() => setNetAfm("same")} className={`rounded-lg border px-3 py-1.5 text-sm ${netAfm === "same" ? "border-brand-500 bg-white font-semibold text-brand-700" : "border-slate-300 bg-white text-slate-600"}`}>Ίδιο ΑΦΜ (υποκαταστήματα)</button>
+                        <button type="button" onClick={() => setNetAfm("different")} className={`rounded-lg border px-3 py-1.5 text-sm ${netAfm === "different" ? "border-brand-500 bg-white font-semibold text-brand-700" : "border-slate-300 bg-white text-slate-600"}`}>Διαφορετικά ΑΦΜ</button>
+                      </div>
+                      {netAfm === "different" ? (
+                        <p className="text-xs text-amber-700">Η εγγραφή δικτύου με διαφορετικά ΑΦΜ ανοίγει σύντομα. Μέχρι τότε επικοινωνήστε μαζί μας και θα το στήσουμε για εσάς.</p>
+                      ) : (
+                        <p className="text-xs text-slate-600">Πληρώνετε μία φορά για όλα τα φαρμακεία και παίρνετε ένα παραστατικό. Μετά την εγγραφή, από τις <b>Ρυθμίσεις → Δίκτυο φαρμακείων</b> ενεργοποιείτε ένα-ένα τα φαρμακεία σας (κωδικοί ΗΔΥΚΑ και χρήστες για το καθένα).</p>
+                      )}
+                    </div>
+                  )}
+                </div>}
                 {pkgs.length === 0 ? (
                   <div className="rounded-xl border border-slate-200 p-4 text-sm text-slate-500">Φόρτωση πακέτων…</div>
                 ) : (
@@ -687,6 +726,9 @@ export default function RegisterWizard() {
                     {availAddons.filter((a) => selAddons.includes(a._id)).map((a) => (
                       <div key={a._id} className="flex justify-between"><dt className="text-slate-600">{a.icon} {a.name}</dt><dd className="shrink-0 pl-3 font-medium text-slate-800">{eur((yearly ? a.price_yearly : a.price_monthly) ?? 0)}</dd></div>
                     ))}
+                    {nPh > 1 && (
+                      <div className="flex justify-between border-t border-slate-200 pt-2"><dt className="text-slate-600">Ανά φαρμακείο {eur(perPharmacy)} × {nPh} φαρμακεία</dt><dd className="shrink-0 pl-3 font-medium text-slate-800">{eur(price)}</dd></div>
+                    )}
                       <>
                         <div className="flex justify-between border-t border-slate-200 pt-2"><dt className="text-slate-600">Καθαρή αξία</dt><dd className="shrink-0 pl-3 font-medium text-slate-800">{eur2(netPrice)}</dd></div>
                         <div className="flex justify-between"><dt className="text-slate-600">Φ.Π.Α {vatRate}%</dt><dd className="shrink-0 pl-3 font-medium text-slate-800">{eur2(vatAmount)}</dd></div>
@@ -759,7 +801,7 @@ export default function RegisterWizard() {
                   <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-700">Δεν υπάρχει διαθέσιμος τρόπος πληρωμής αυτή τη στιγμή — επικοινώνησε μαζί μας.</div>
                 )}
                 <div className="rounded-xl bg-brand-50/60 p-3 text-xs text-brand-800">
-                  <b>Σύνοψη:</b> {company.title || company.name || "—"} · {pkg?.name || pkgCode} · {yearly ? "ετήσια" : "μηνιαία"} · {seats} χρήστες · SLA: {slaObj?.name || sla || "—"} · <b>Πληρωτέο τώρα: {eur2(payable)}</b> (με ΦΠΑ){offerOk && offer!.promotions.length > 0 ? ` · ${offer!.promotions.map((p) => p.name).join(", ")}` : ""}
+                  <b>Σύνοψη:</b> {company.title || company.name || "—"}{nPh > 1 ? ` · Δίκτυο ${nPh} φαρμακείων` : ""} · {pkg?.name || pkgCode} · {yearly ? "ετήσια" : "μηνιαία"} · {seats} χρήστες · SLA: {slaObj?.name || sla || "—"} · <b>Πληρωτέο τώρα: {eur2(payable)}</b> (με ΦΠΑ){offerOk && offer!.promotions.length > 0 ? ` · ${offer!.promotions.map((p) => p.name).join(", ")}` : ""}
                 </div>
                 {offerOk && payable === 0 && (
                   <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">Δεν χρειάζεται πληρωμή: η συνδρομή καλύπτεται από την προσφορά. Πάτα «Ολοκλήρωση εγγραφής» για να ορίσεις τον κωδικό σου.</div>
@@ -782,7 +824,7 @@ export default function RegisterWizard() {
               {step < N - 1 ? (
                 <button type="button" disabled={!canNext} onClick={goNext} className="inline-flex items-center gap-1.5 rounded-lg bg-brand-700 px-5 py-2.5 text-sm font-medium text-white hover:bg-brand-800 disabled:opacity-50">Επόμενο <ArrowRight className="h-4 w-4" /></button>
               ) : (
-                <button type="button" disabled={!payChoice || busy || !acceptedTerms} onClick={startPayment} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50">{busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <CreditCard className="h-4 w-4" />} {offerOk && payable === 0 ? "Ολοκλήρωση εγγραφής" : payMethod === "card" ? `Πλήρωσε ${eur(price)}` : "Καταχώρηση αιτήματος"}</button>
+                <button type="button" disabled={!payChoice || busy || !acceptedTerms} onClick={startPayment} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50">{busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <CreditCard className="h-4 w-4" />} {offerOk && payable === 0 ? "Ολοκλήρωση εγγραφής" : payMethod === "card" ? `Πλήρωσε ${eur2(payable)}` : "Καταχώρηση αιτήματος"}</button>
               )}
             </div>
             )}

@@ -6,7 +6,7 @@ import { api } from "@/lib/apiClient";
 import { CreditCard } from "lucide-react";
 import { useT } from "@/store/prefStore";
 
-type Status = { card_on_file?: boolean; complimentary?: boolean; viva_configured?: boolean; revolut_configured?: boolean; card_move_suggested?: boolean };
+type Status = { card_on_file?: boolean; complimentary?: boolean; network_branch?: boolean; viva_configured?: boolean; revolut_configured?: boolean; card_move_suggested?: boolean };
 
 /**
  * Διακριτική ένδειξη στο Topbar: όσο ο φαρμακοποιός ΔΕΝ έχει καταχωρήσει κάρτα, εμφανίζεται pill
@@ -21,6 +21,7 @@ export function CardReminder() {
     retry: false, refetchInterval: 300_000,
   });
   if (!data) return null;
+  if (data.network_branch) return null;     // υποκατάστημα δικτύου: πληρώνει το κεντρικό φαρμακείο
   if (data.card_move_suggested) {
     return (
       <Link href="/settings/billing" title={t("Η κάρτα σου χρεώνεται κανονικά, αλλά αλλάζουμε πάροχο πληρωμών. Πάτησε για να την ενημερώσεις.", "Your card keeps being charged, but we are changing payment provider. Click to update it.")}

@@ -6,12 +6,14 @@ import { useAddonState } from "@/components/layout/AddonSection";
 import { useT } from "@/store/prefStore";
 import { ScrollTabs } from "@/components/layout/ScrollTabs";
 import { useCountry } from "@/lib/cy";
+import { useQuery } from "@tanstack/react-query";
+import { api } from "@/lib/apiClient";
 
 /* `module` = η καρτέλα ανήκει σε ΠΡΟΑΙΡΕΤΙΚΟ πρόσθετο.
    Χωρίς αυτό, οι καρτέλες των Ρυθμίσεων φαίνονταν σε ΟΛΟΥΣ και το λουκέτο το ανακάλυπτε ο
    πελάτης αφού πατούσε — ενώ τα κυκλώματα του κύριου μενού κρύβονται σωστά. Ακολουθεί τον ίδιο
    κανόνα: ενεργό ή αγοράσιμο → φαίνεται· μη προσφερόμενο → εξαφανίζεται. */
-const TABS: { href: string; el: string; en: string; module?: string; grOnly?: boolean }[] = [
+const TABS: { href: string; el: string; en: string; module?: string; grOnly?: boolean; network?: boolean }[] = [
   { href: "/settings/users", el: "Χρήστες & Ρόλοι", en: "Users & Roles" },
   { href: "/settings/modules", el: "Modules / Πλάνο", en: "Modules / Plan" },
   { href: "/settings/roles", el: "Ρόλοι & Δικαιώματα", en: "Roles & Permissions" },
@@ -24,6 +26,7 @@ const TABS: { href: string; el: string; en: string; module?: string; grOnly?: bo
   { href: "/settings/communications", el: "Επικοινωνία", en: "Communications" },
   { href: "/settings/ai-usage", el: "Χρήση AI", en: "AI usage" },
   { href: "/settings/billing", el: "Χρέωση", en: "Billing" },
+  { href: "/settings/network", el: "Δίκτυο φαρμακείων", en: "Pharmacy network", network: true },
   { href: "/settings/api-keys", el: "Κλειδιά API", en: "API keys" },
   { href: "/settings/gdpr", el: "GDPR / Απόρρητο", en: "GDPR / Privacy" },
 ];
@@ -34,12 +37,15 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
   const catalog = useAddonState("catalog_seed");
   // Κύπρος: όχι ΗΔΥΚΑ, όχι Κλείσιμο Μήνα (η Κύπρος λειτουργεί αλλιώς), όχι ελληνικός κατάλογος
   const cy = useCountry() === "CY";
-  const visible = (m?: string, grOnly?: boolean) => !(cy && grOnly) && (!m || ["on", "offer"].includes(catalog.state));
+  // «Δίκτυο φαρμακείων»: μόνο σε φαρμακεία που ανήκουν σε δίκτυο (network_service)
+  const netQ = useQuery({ queryKey: ["network"], queryFn: () => api<{ network: unknown }>("/network"), staleTime: 300_000, retry: false });
+  const inNetwork = !!netQ.data?.network;
+  const visible = (m?: string, grOnly?: boolean, net?: boolean) => !(cy && grOnly) && (!net || inNetwork) && (!m || ["on", "offer"].includes(catalog.state));
   return (
     <div>
       <h1 className="mb-4 text-xl font-bold text-slate-900 dark:text-slate-100">{tr("Ρυθμίσεις", "Settings")}</h1>
       <ScrollTabs className="mb-6">
-        {TABS.filter((tab) => visible(tab.module, tab.grOnly)).map((tab) => {
+        {TABS.filter((tab) => visible(tab.module, tab.grOnly, tab.network)).map((tab) => {
           const active = pathname === tab.href;
           return (
             <Link

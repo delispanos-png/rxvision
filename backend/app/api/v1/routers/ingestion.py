@@ -170,6 +170,8 @@ async def set_hdika_credentials(
     try:
         if await _discover_and_store(ctx.tenant_id):
             creds = vault.get_secret(f"tenants/{ctx.tenant_id}/hdika") or creds
+    except PharmacyInUse as exc:       # ίδιο φαρμακείο ΗΔΥΚΑ σε δεύτερο λογαριασμό → καθαρό μήνυμα
+        raise HTTPException(409, f"Δεν έγινε σύνδεση: {exc}")
     except Exception:  # noqa: BLE001 — λάθος/ληγμένος κωδικός: το λέει το «Δοκιμή σύνδεσης»
         pass
     # Καταχώρηση νέου κωδικού → ΑΡΣΗ της αυτόματης παύσης (αν ο tenant είχε μπει σε παύση λόγω λάθους
@@ -249,6 +251,29 @@ def _auto_history_window() -> tuple[str, str]:
     return _policy_history_floor(), date.today().isoformat()
 
 
+class PharmacyInUse(Exception):
+    """Ο κωδικός φαρμακείου της ΗΔΥΚΑ είναι ήδη συνδεδεμένος σε ΑΛΛΟ φαρμακείο της πλατφόρμας."""
+
+
+async def _assert_pharmacy_free(tenant_id: str, pharmacy_id) -> None:
+    """ΕΝΑ φαρμακείο ΗΔΥΚΑ = ΕΝΑΣ λογαριασμός (01/12/2026, δίκτυα φαρμακείων). Χωρίς αυτό, ο owner
+    ενός δικτύου που έβαζε κατά λάθος τους ίδιους κωδικούς σε δύο υποκαταστήματα θα κατέβαζε τις ίδιες
+    συνταγές δύο φορές — και ο φρουρός cross-tenant θα τις «μετέφερε» πέρα-δώθε."""
+    pid = str(pharmacy_id or "").strip()
+    if not pid:
+        return
+    other = await shared_db()["tenants"].find_one(
+        {"_id": {"$ne": tenant_id}, "ingestion_config.hdika.pharmacy_id": {"$in": [pid, _int_or(pid)]}},
+        {"name": 1})
+    if other:
+        raise PharmacyInUse(f"οι κωδικοί ΗΔΥΚΑ ανήκουν σε φαρμακείο που είναι ήδη συνδεδεμένο σε άλλο "
+                            f"λογαριασμό («{other.get('name') or ''}»). Κάθε φαρμακείο συνδέεται μία φορά.")
+
+
+def _int_or(v: str):
+    return int(v) if v.isdigit() else v
+
+
 async def _discover_and_store(tenant_id: str) -> dict:
     """Authenticate → /user/me (+ /contracts) → αποθήκευση ΟΛΟΥ του προφίλ φαρμακείου.
 
@@ -272,6 +297,7 @@ async def _discover_and_store(tenant_id: str) -> dict:
     discovered = await asyncio.to_thread(_run)
     if not discovered:
         return {}
+    await _assert_pharmacy_free(tenant_id, discovered.get("pharmacy_id"))
     creds = vault.get_secret(f"tenants/{tenant_id}/hdika") or {}
     # Το pharmacy_code είναι ο κωδικός ΣΗΣ· κρατάμε ΚΑΙ το pharmacy_id (φίλτρο άντλησης, GDPR).
     merged = {**creds, **{k: v for k, v in discovered.items() if v not in (None, "")}}
@@ -366,6 +392,7 @@ async def discover_hdika_pharmacy(
         client.authenticate()
         discovered = client.fetch_user_info()
         client.close()
+        await _assert_pharmacy_free(ctx.tenant_id, (discovered or {}).get("pharmacy_id"))
     except Exception as exc:  # noqa: BLE001 — surface the ΗΔΥΚΑ error to the operator
         await _record_connect(ctx.tenant_id, False, f"{type(exc).__name__}: {exc}", step="discover")
         raise HTTPException(400, f"Αποτυχία άντλησης: {exc}")

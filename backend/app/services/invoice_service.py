@@ -251,6 +251,9 @@ async def subscription_lines(db, tenant_id: str, gross_cents: int, rate: float, 
     at = at or _now()
     base = int(package_price(sub, pkg, cycle, at) or 0)
     ex = await recurring_extras(db, sub, pkg, yearly, at=at)
+    # Δίκτυο φαρμακείων: ίδια είδη για όλα → ποσότητα × πλήθος (network_service)
+    from app.services.network_service import count as _net_count
+    nf = _net_count(sub)
     lines: list[dict] = [{"key": f"pkg:{sub['plan']}:{cycle}", "qty": 1, "amount": base,
                           "description": f"Συνδρομή RxVision «{pkg.get('name') or sub['plan']}» ({lbl})"}]
     for x in ex.get("lines") or []:
@@ -272,6 +275,10 @@ async def subscription_lines(db, tenant_id: str, gross_cents: int, rate: float, 
             lines.append({"key": "sla", "qty": 1, "amount": amt, "description": f"{x.get('label')} ({lbl})"})
         else:
             return None                      # άγνωστο είδος χρέωσης → καλύτερα μονή γραμμή παρά λάθος
+    if nf > 1:
+        for ln in lines:
+            ln["qty"], ln["amount"] = ln["qty"] * nf, ln["amount"] * nf
+        lines[0]["description"] += f" — δίκτυο {nf} φαρμακείων"
     net, _vat = _split_gross(int(gross_cents), rate)
     subtotal = sum(ln["amount"] for ln in lines)
     disc = subtotal - net
@@ -327,7 +334,8 @@ async def create_for_payment(*, tenant_id: str, kind: str, gross_cents: int,
 
         # Δωρεάν πελάτης (χαρακτηρισμένος στη συνδρομή) → ΚΑΝΕΝΑ παραστατικό.
         sub = await db["subscriptions"].find_one({"tenant_id": tenant_id},
-              {"complimentary": 1, "plan": 1, "started_at": 1, "current_period_end": 1, "billing_cycle": 1})
+              {"complimentary": 1, "plan": 1, "started_at": 1, "current_period_end": 1, "billing_cycle": 1,
+               "network_count": 1})
         if sub and sub.get("complimentary"):
             log.info("invoice skipped — complimentary tenant: %s (%s)", tenant_id, kind)
             return None
@@ -382,6 +390,9 @@ async def create_for_payment(*, tenant_id: str, kind: str, gross_cents: int,
             st, en = sub.get("started_at"), sub.get("current_period_end")
             if en:
                 comments = "Πώληση από το site του RxVision - Περίοδος: " + (f"{_f(st)} έως " if st else "έως ") + _f(en)
+            _n = int((sub or {}).get("network_count") or 1)
+            if _n > 1 and comments:        # δίκτυο: ΕΝΑ παραστατικό για όλα τα φαρμακεία
+                comments += f" - Δίκτυο {_n} φαρμακείων"
         doc = {
             "tenant_id": tenant_id, "tenant_name": tenant.get("name"),
             "auto": True, "kind": kind, "doc_type": "ΤΠΥ", "series": series, "number": number,

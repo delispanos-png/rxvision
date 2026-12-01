@@ -23,6 +23,19 @@ def bill_subscriptions() -> dict:
     return asyncio.run(_run())
 
 
+@celery_app.task(name="app.workers.billing.sync_networks")
+def sync_networks() -> dict:
+    """Δίκτυα φαρμακείων: κάθε υποκατάστημα = καθρέφτης της συνδρομής του κεντρικού (network_service).
+    Τα hooks (ανανέωση/κλείδωμα/λήξη) το κάνουν αμέσως· αυτό είναι το δίχτυ ασφαλείας ανά 10′."""
+    from app.core.db import shared_db
+    from app.services.network_service import sync_all
+
+    async def _run() -> dict:
+        return {"branches": await sync_all(shared_db())}
+
+    return asyncio.run(_run())
+
+
 @celery_app.task(name="app.workers.billing.charge_eshop_fees")
 def charge_eshop_fees() -> dict:
     """Εβδομαδιαία χρέωση προμηθειών συναλλαγής e-shop. Το beat τρέχει ΚΑΘΕ μέρα· εδώ ελέγχουμε αν

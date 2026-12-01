@@ -130,6 +130,9 @@ INDEXES: list[tuple[str, list[tuple[str, int]], dict]] = [
     ("prescription_executions", [("tenant_id", 1), ("repeat_root", 1)], {}),
     # Ο Σύμβουλος: «επαναλήψεις που λήγουν» σαρώνει παράθυρο valid_until ανά φαρμακείο.
     ("prescription_executions", [("tenant_id", 1), ("valid_until", 1)], {}),
+    # δίκτυα φαρμακείων (network_service): ένα δίκτυο ανά κεντρικό· υποκαταστήματα → κεντρικό
+    ("pharmacy_networks", [("head_tenant_id", 1)], {"unique": True}),
+    ("subscriptions", [("network_head", 1)], {"sparse": True}),
     # εγγραφές που περιμένουν το κουπόνι της φάσης τους (coupon_refresh) — μικρό, μόνο τα true
     ("prescription_executions", [("tenant_id", 1), ("coupons_stale", 1)],
      {"partialFilterExpression": {"coupons_stale": True}, "name": "coupons_stale_partial"}),
