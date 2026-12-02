@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { PORTAL_CONSENT_VERSION } from "@/lib/portalConsent";
+import { AI_POLICY_PARAGRAPHS, AI_POLICY_TITLE } from "@/lib/aiAgentPolicy";
 
 export const metadata: Metadata = {
   title: "Ενημέρωση απορρήτου πελατών — RxVision",
@@ -64,6 +65,7 @@ export default function PortalPrivacy() {
           Προσωπικού Χαρακτήρα (Κύπρος, www.dataprotection.gov.cy).</p>
 
         <H>7. Ασφάλεια</H>
+        <p className="mb-2"><b>{AI_POLICY_TITLE.el}.</b> {AI_POLICY_PARAGRAPHS[0].el} {AI_POLICY_PARAGRAPHS[1].el}</p>
         <p>Κρυπτογραφημένη σύνδεση, προαιρετικός δεύτερος κωδικός (2FA), καταγραφή πρόσβασης, και απομόνωση των δεδομένων κάθε
           φαρμακείου.</p>
 

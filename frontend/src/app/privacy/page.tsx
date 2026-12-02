@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { AI_POLICY_PARAGRAPHS, AI_POLICY_TITLE } from "@/lib/aiAgentPolicy";
 
 export const metadata: Metadata = {
   title: "Πολιτική Απορρήτου — RxVision",
@@ -78,6 +79,9 @@ export default function PrivacyPage() {
         δεδομένων σας. Έχετε επίσης δικαίωμα καταγγελίας στην <strong>Αρχή Προστασίας Δεδομένων
         Προσωπικού Χαρακτήρα (ΑΠΔΠΧ)</strong>.
       </p>
+
+      <H>{AI_POLICY_TITLE.el}</H>
+      {AI_POLICY_PARAGRAPHS.map((p, i) => <p key={i} className={i ? "mt-2" : ""}>{p.el}</p>)}
 
       <H>Ασφάλεια</H>
       <p>

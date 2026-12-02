@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { aiPolicyText } from "@/lib/aiAgentPolicy";
 import { useRouter } from "next/navigation";
 import { Building2, Package, UserCog, Search, Check, ArrowRight, ArrowLeft, Eye, EyeOff, Loader2, CreditCard, Landmark, Printer, Gift } from "lucide-react";
 import { api, ApiError } from "@/lib/apiClient";
@@ -30,7 +31,7 @@ type Addon = { _id: string; name?: string; description?: string; icon?: string; 
 const eur = (c: number) => new Intl.NumberFormat("el-GR", { style: "currency", currency: "EUR", maximumFractionDigits: 0 }).format((c || 0) / 100);
 // 2 δεκαδικά — για ΦΠΑ & τελικά ποσά που ΔΕΝ είναι στρογγυλά (π.χ. ΦΠΑ 29,76 €)
 const eur2 = (c: number) => new Intl.NumberFormat("el-GR", { style: "currency", currency: "EUR", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format((c || 0) / 100);
-const TERMS_VERSION = "2026-08";   // έκδοση Όρων Χρήσης που αποδέχθηκε το φαρμακείο (καταγράφεται στη συνδρομή)
+const TERMS_VERSION = "2026-12";   // έκδοση Όρων Χρήσης που αποδέχθηκε το φαρμακείο (καταγράφεται στη συνδρομή)
 // Κείμενο Όρων — κοινό για το modal ανάγνωσης & την εκτύπωση σύμβασης (μία πηγή αλήθειας).
 const TERMS_SECTIONS: [string, string][] = [
   ["1. Φύση της υπηρεσίας", "Το RxVision είναι λογισμικό υποστήριξης λειτουργίας φαρμακείου (βοηθητικό εργαλείο). Δεν αποτελεί ιατρική, φαρμακευτική, λογιστική ή νομική συμβουλή."],
@@ -38,6 +39,7 @@ const TERMS_SECTIONS: [string, string][] = [
   ["3. Έλεγχοι συνταγών & Κλείσιμο μήνα", "Οι λειτουργίες ελέγχου συνταγών, κλεισίματος μήνα, πρόβλεψης και υποβολής είναι αποκλειστικά υποβοηθητικές. Η τελική απόφαση για την κατάθεση/υποβολή των συνταγών στα ταμεία (ΕΟΠΥΥ κ.λπ.) ανήκει αποκλειστικά στον φαρμακοποιό."],
   ["4. PharmaCat & τεχνητή νοημοσύνη (AI)", "Το PharmaCat και κάθε λειτουργία AI είναι υποστηρικτικά εργαλεία, δεν αποτελούν ιατρική/φαρμακευτική συμβουλή και δεν υποκαθιστούν τη συμβουλή του φαρμακοποιού και του ιατρού."],
   ["5. Προστασία δεδομένων (GDPR)", "Τα δεδομένα υγείας/PII υφίστανται επεξεργασία σύμφωνα με τον ΓΚΠΔ. Το φαρμακείο είναι ο Υπεύθυνος Επεξεργασίας των δεδομένων του. Τα αναγνωριστικά ασθενών ψευδωνυμοποιούνται."],
+  ["5α. Απαγορεύεται η χρήση AI agents", aiPolicyText("el")],
   ["6. Περιορισμός ευθύνης", "Το RxVision παρέχεται «ως έχει». Στον μέγιστο βαθμό που επιτρέπει ο νόμος, ο Πάροχος δεν φέρει ευθύνη για αποφάσεις, ενέργειες ή ζημίες που προκύπτουν από τη χρήση ή την εμπιστοσύνη στις ενδείξεις του εργαλείου."],
 ];
 // Προτεινόμενο SLA: το «Basic» (id ή όνομα)· αλλιώς το φθηνότερο / με τη μεγαλύτερη ώρα απόκρισης (πιο βασικό)

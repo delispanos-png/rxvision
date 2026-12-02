@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { AI_POLICY_PARAGRAPHS, AI_POLICY_TITLE } from "@/lib/aiAgentPolicy";
 
 export const metadata: Metadata = {
   title: "Όροι Χρήσης — RxVision",
@@ -33,6 +34,9 @@ export default function TermsPage() {
         δικαιωμάτων του προσωπικού του. Η πρόσβαση στα δεδομένα ασθενών επιτρέπεται μόνο σε
         εξουσιοδοτημένο, κρατικά πιστοποιημένο προσωπικό του φαρμακείου.
       </p>
+
+      <H>2α. {AI_POLICY_TITLE.el}</H>
+      {AI_POLICY_PARAGRAPHS.map((p, i) => <p key={i} className={i ? "mt-2" : ""}>{p.el}</p>)}
 
       <H>3. Προστασία δεδομένων</H>
       <p>

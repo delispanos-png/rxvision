@@ -3,6 +3,7 @@
 import { useCountry } from "@/lib/cy";
 import { ScrollText, ShieldAlert, Sparkles } from "lucide-react";
 import { useT } from "@/store/prefStore";
+import { AI_POLICY_TITLE, aiPolicyText } from "@/lib/aiAgentPolicy";
 
 /**
  * Όροι Χρήσης (in-app κύκλωμα). Τονίζει ότι το RxVision είναι ΒΟΗΘΗΤΙΚΟ εργαλείο και ότι η ευθύνη
@@ -108,7 +109,11 @@ export default function TermsOfUsePage() {
              "RxVision is provided “as is”. To the maximum extent permitted by law, we are not liable for decisions, actions or damages arising from use of, or reliance on, the tool's indications.")}
         </Section>
 
-        <Section n="8" title={t("Αποδοχή", "Acceptance")}>
+        <Section n="8" title={t(AI_POLICY_TITLE.el, AI_POLICY_TITLE.en)}>
+          {t(aiPolicyText("el"), aiPolicyText("en"))}
+        </Section>
+
+        <Section n="9" title={t("Αποδοχή", "Acceptance")}>
           {t("Με τη δημιουργία συνδρομής και τη χρήση του RxVision, το φαρμακείο δηλώνει ότι έχει διαβάσει, κατανοήσει και αποδέχεται τους παρόντες Όρους Χρήσης.",
              "By creating a subscription and using RxVision, the pharmacy declares that it has read, understood and accepts these Terms of Use.")}
         </Section>

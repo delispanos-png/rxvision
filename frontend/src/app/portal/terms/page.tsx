@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { PORTAL_CONSENT_VERSION } from "@/lib/portalConsent";
+import { AI_POLICY_PARAGRAPHS, AI_POLICY_TITLE } from "@/lib/aiAgentPolicy";
 
 export const metadata: Metadata = {
   title: "Όροι χρήσης πύλης πελατών — RxVision",
@@ -41,6 +42,9 @@ export default function PortalTerms() {
         <p>Το φαρμακείο επικοινωνεί μαζί σου μόνο από τα κανάλια που ενέκρινες (email, SMS, Viber, ειδοποιήσεις εφαρμογής).
           Προσφορές λαμβάνεις μόνο αν το δέχτηκες χωριστά. Μηνύματα για την ασφάλεια του λογαριασμού σου (π.χ. αλλαγή κωδικού)
           στέλνονται πάντα.</p>
+
+        <H>4α. {AI_POLICY_TITLE.el}</H>
+        {AI_POLICY_PARAGRAPHS.map((p, i) => <p key={i} className={i ? "mt-2" : ""}>{p.el}</p>)}
 
         <H>5. Προσωπικά δεδομένα</H>
         <p>Δες την <Link href="/portal/privacy" className="text-brand-600 underline">Ενημέρωση απορρήτου</Link>.</p>
