@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import { AI_POLICY_SHORT, AI_POLICY_TITLE } from "@/lib/aiAgentPolicy";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Pill, Mail, Lock, ShieldCheck } from "lucide-react";
@@ -81,9 +80,6 @@ export default function PortalLogin() {
         </button>
         <p className="text-center text-sm">
           <Link href="/portal/forgot-password" className="font-medium text-slate-500 hover:text-brand-600 hover:underline">{t("Ξέχασες τον κωδικό σου;", "Forgot your password?")}</Link>
-        <p role="note" className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-left text-[11px] leading-relaxed text-rose-800">
-          ⛔ <b>{t(AI_POLICY_TITLE.el, AI_POLICY_TITLE.en)}.</b> {t(AI_POLICY_SHORT.el, AI_POLICY_SHORT.en)}
-        </p>
         </p>
         <p className="text-center text-sm text-slate-500">
           {t("Δεν έχεις λογαριασμό;", "Don't have an account?")} <Link href="/portal/register" className="font-semibold text-brand-600 hover:underline">{t("Εγγραφή", "Sign up")}</Link>
