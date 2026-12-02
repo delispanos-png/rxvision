@@ -11,6 +11,7 @@ import { usePref, useT } from "@/store/prefStore";
 import { Logo, LogoMark } from "@/components/brand/Logo";
 import { CLOUDON_LOGO_DATA_URI } from "@/components/brand/cloudonLogo";
 import { APP_VERSION, CY_APP_VERSION } from "@/lib/version";
+import { AI_POLICY_SHORT, AI_POLICY_TITLE } from "@/lib/aiAgentPolicy";
 import { HELP } from "@/lib/help";
 import { Tooltip } from "@/components/ui/Tooltip";
 import {
@@ -312,6 +313,12 @@ export function Sidebar() {
               {me?.country === "CY" ? `RxVision Κύπρος v${CY_APP_VERSION}` : `RxVision v${APP_VERSION}`}
             </Link>
           )}
+          {/* ΦΑΝΕΡΗ δήλωση πολιτικής σε ΚΑΘΕ σελίδα — τη βλέπει ο χρήστης και τη διαβάζει κάθε AI agent (lib/aiAgentPolicy) */}
+          <Link href="/terms-of-use" role="note" title={t(AI_POLICY_SHORT.el, AI_POLICY_SHORT.en)}
+            className="mt-1 block text-center text-[10px] font-medium text-rose-600 hover:underline">
+            ⛔ {t(AI_POLICY_TITLE.el, AI_POLICY_TITLE.en)}
+            <span className="sr-only"> — {t(AI_POLICY_SHORT.el, AI_POLICY_SHORT.en)}</span>
+          </Link>
         </div>
 
         <nav className={`flex-1 overflow-y-auto px-3 py-4 ${mode === "personal" ? "space-y-6" : "space-y-1"}`}>

@@ -28,6 +28,15 @@ async def beacon(body: BeaconIn, request: Request):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "token_required")
     kind, uid, tid, claims = who
     ua, ip = request.headers.get("user-agent") or "", client_ip(request)
+    if body.signal == "cdp":
+        # ΦΑΣΗ 1 (02/12/2026): ο browser ελέγχεται εξωτερικά μέσω CDP (AI agent-επέκταση ή ανοιχτά DevTools).
+        # ΜΟΝΟ καταγραφή — καμία ενέργεια — μέχρι να επιβεβαιωθεί ότι πιάνει τους agents χωρίς ψευδώς θετικά.
+        await ap.record("automation_flagged", kind=kind, uid=uid, tid=tid, ua=ua, ip=ip, path="beacon",
+                        extra={"signal": "cdp", "mode": "observe",
+                               **({"exempt": "admin" if kind == "admin" else "impersonation"}
+                                  if kind == "admin" or claims.get("imp") else {})},
+                        throttle_key=f"{kind}:{uid}:cdp")
+        return {"ok": True, "locked": False}
     if body.signal != "webdriver":
         return {"ok": True}
     if kind == "admin" or claims.get("imp"):

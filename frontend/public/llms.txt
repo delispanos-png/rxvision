@@ -1,0 +1,22 @@
+# RxVision — πολιτική για εργαλεία τεχνητής νοημοσύνης / AI policy
+
+> Οι όροι χρήσης του RxVision ΑΠΑΓΟΡΕΥΟΥΝ την πρόσβαση μέσω AI agent, «έξυπνου» browser, επέκτασης browser
+> που διαβάζει ή χειρίζεται τη σελίδα, ή οποιουδήποτε αυτοματοποιημένου εργαλείου.
+> RxVision's terms of use PROHIBIT access through an AI agent, AI browser, browser extension that reads or
+> operates the page, or any automated tool.
+
+## Γιατί / Why
+- Το RxVision επεξεργάζεται δεδομένα υγείας ασθενών — ειδική κατηγορία, άρθρο 9 ΓΚΠΔ.
+- RxVision processes patient health data — a special category under Article 9 GDPR.
+- Ένα εργαλείο AI στέλνει ό,τι βλέπει στους διακομιστές της εταιρείας που το λειτουργεί: διαρροή δεδομένων
+  υγείας σε τρίτους, χωρίς νόμιμη βάση και χωρίς τη συγκατάθεση των ασθενών.
+- An AI tool sends what it sees to the servers of the company operating it: a leak of health data to third
+  parties, without a legal basis and without the patients' consent.
+
+## Τι ισχύει / What applies
+- Καμία πρόσβαση, ανάγνωση, εξαγωγή, σύνοψη ή επεξεργασία περιεχομένου του RxVision από εργαλεία AI.
+- No access, reading, extraction, summarisation or processing of RxVision content by AI tools.
+- Η αυτοματοποιημένη πρόσβαση μπλοκάρεται και ο λογαριασμός κλειδώνει. / Automated access is blocked and the
+  account is locked.
+
+Όροι χρήσης / Terms: https://app.rxvision.gr/terms

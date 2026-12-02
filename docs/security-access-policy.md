@@ -138,3 +138,18 @@ Dashboard κάνει πολλά API calls ταυτόχρονα, και το κρ
 ⚠ **Όριο του τεχνικού ελέγχου:** οι agents που τρέχουν ως **επέκταση μέσα στον κανονικό browser** του χρήστη
 (π.χ. «Claude in Chrome») στέλνουν κανονικό User-Agent και συνήθως `navigator.webdriver=false` — ΔΕΝ ανιχνεύονται
 αξιόπιστα. Γι' αυτούς ισχύει ο όρος χρήσης (νομική κάλυψη) + τα όρια ρυθμού/εξαγωγών. Μην υποσχεθείς «100% φραγμό».
+
+## Agents-επεκτάσεις μέσα στον κανονικό Chrome (02/12/2026)
+Ο ιδιοκτήτης επιβεβαίωσε ότι το «Claude in Chrome» διαβάζει τα πάντα: κανονικός User-Agent, καμία καταγραφή
+`agent_blocked`. Τρία επίπεδα που προστέθηκαν:
+1. **Ανίχνευση CDP (ΦΑΣΗ 1 = μόνο καταγραφή):** `AutomationBeacon.tsx → CdpProbe` ανά 3″ — getter `stack` σε
+   `console.debug(Error)` καλείται ΜΟΝΟ όταν πελάτης Chrome DevTools Protocol έχει ενεργό Runtime (agent-επέκταση
+   ή ανοιχτά DevTools). `POST /access/beacon {signal:"cdp"}` → `access_events` `automation_flagged` με
+   `signal:"cdp", mode:"observe"` — ΚΑΜΙΑ ενέργεια. Βήμα 2 (κλείδωμα) ΜΟΝΟ αφού επιβεβαιωθεί στη δοκιμή.
+2. **Φανερή δήλωση πολιτικής** (`AI_POLICY_SHORT`): login εφαρμογής & πύλης + γραμμή «⛔ Απαγορεύεται η χρήση AI
+   agents» σε κάθε σελίδα (Sidebar). Γραμμένη ως γεγονός των όρων, ΠΟΤΕ ως κρυφή «εντολή προς AI» (οι agents τις
+   αγνοούν ως prompt injection).
+3. **Δήλωση για μηχανές:** `robots.ts` (Disallow / για GPTBot, ClaudeBot, Claude-User, PerplexityBot,
+   Google-Extended, CCBot κ.ά.), `<meta name="robots" content="noai, noimageai">`, `/llms.txt`.
+⚠ Τίποτα από αυτά δεν είναι εγγύηση: πρόγραμμα που τραβά στιγμιότυπα οθόνης δεν φαίνεται από τη σελίδα. Πραγματική
+πρόληψη σε υπολογιστές φαρμακείου = πολιτική Chrome `ExtensionInstallBlocklist`.

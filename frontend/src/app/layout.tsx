@@ -26,6 +26,8 @@ export const metadata: Metadata = {
     images: [{ url: "/icons/apple-touch-icon.png" }],
   },
   twitter: { card: "summary", title: "RxVision", description: "Στατιστική ανάλυση εκτελέσεων συνταγών φαρμακείου" },
+  // Πολιτική «καμία χρήση AI» (lib/aiAgentPolicy, 02/12/2026): δήλωση για μηχανές/εργαλεία AI
+  other: { robots: "noai, noimageai" },
 };
 
 export const viewport: Viewport = {

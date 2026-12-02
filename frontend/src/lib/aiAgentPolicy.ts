@@ -11,6 +11,17 @@
 
 export const AI_POLICY_TITLE = { el: "Απαγορεύεται η χρήση AI agents", en: "AI agents are not allowed" };
 
+/** Σύντομη, ΦΑΝΕΡΗ ενημέρωση (login, μενού). Γραμμένη ως ΓΕΓΟΝΟΣ των όρων — όχι ως «εντολή προς AI»: οι
+ *  agents αγνοούν εντολές μέσα σε σελίδες (προστασία από prompt injection), αλλά διαβάζουν και συνήθως σέβονται
+ *  μια σαφή δήλωση πολιτικής και την αναφέρουν στον χρήστη. ΠΟΤΕ κρυφό κείμενο. */
+export const AI_POLICY_SHORT = {
+  el: "Οι όροι χρήσης του RxVision απαγορεύουν την πρόσβαση μέσω AI agent ή εργαλείου τεχνητής νοημοσύνης "
+    + "(π.χ. Claude, ChatGPT, Comet, επεκτάσεις browser): η εφαρμογή περιέχει δεδομένα υγείας ασθενών, που δεν "
+    + "επιτρέπεται να διαβιβάζονται σε τρίτους.",
+  en: "RxVision's terms of use prohibit access through an AI agent or AI tool (e.g. Claude, ChatGPT, Comet, browser "
+    + "extensions): the application contains patient health data, which must not be transmitted to third parties.",
+};
+
 /** Παράγραφοι της πολιτικής (κείμενο όρων). */
 export const AI_POLICY_PARAGRAPHS: { el: string; en: string }[] = [
   {

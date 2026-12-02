@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { AI_POLICY_SHORT, AI_POLICY_TITLE } from "@/lib/aiAgentPolicy";
 import { useForm } from "react-hook-form";
 import { useRouter } from "next/navigation";
 import { z } from "zod";
@@ -219,6 +220,9 @@ export default function LoginPage() {
 
       {notice && <div className="mb-4 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800">{notice}</div>}
 
+      <p role="note" className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs leading-relaxed text-rose-800">
+        ⛔ <b>{AI_POLICY_TITLE.el}.</b> {AI_POLICY_SHORT.el}
+      </p>
       <form className="space-y-4" onSubmit={handleSubmit(onSubmit)} noValidate>
         <div>
           <label className="mb-1 block text-sm text-slate-600">Email</label>
