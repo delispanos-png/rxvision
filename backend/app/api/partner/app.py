@@ -16,7 +16,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 #: Έκδοση ΤΟΥ API — SINGLE SOURCE OF TRUTH. Τη διαβάζουν και το Swagger και το `GET /v1/ping`,
 #: ώστε να μην μπορούν ΠΟΤΕ να διαφωνήσουν. Ο κανόνας είναι στο `create_partner_app()`.
-API_VERSION = "1.2.0"
+API_VERSION = "1.2.1"
 
 DESCRIPTION = """
 Welcome to the **RxVision Partner API**.
@@ -214,6 +214,19 @@ version keeps serving while you migrate. So `1.x` will never break your integrat
 ---
 
 ## 10. Changelog
+
+### 1.2.1 — 03/12/2026
+**Loyalty — points from a sale now follow the pharmacy's own offers.**
+
+*Changed — `POST /v1/sales`*
+- When the pharmacy runs its loyalty programme in *executions + free sales* mode, each sale with a linked
+  `customer_ref` is evaluated against the pharmacy's offers (category cashback, whole-purchase %, fixed
+  amounts, caps). The response shape is unchanged: `loyalty.credited_cents` tells you what was credited.
+  In the default mode nothing changes.
+
+*Clarified — `POST /v1/loyalty/redeem`*
+- Apply a wallet discount **only to non-prescription lines**. A prescription medicine is always sold at
+  its regulated price; the wallet never reduces it.
 
 ### 1.2.0 — 17/11/2026
 **Cyprus (GHS) — automatic dispensing intake.**

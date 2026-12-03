@@ -412,6 +412,23 @@ discount_cents, vat_pct, kind, line_total_cents}], source, api_key_id, received_
 `pos_earn_enabled` (**false** εξ ορισμού) · `pos_earn_pct` (0–100, clamp στο `save_config`).
 Μετρά **μόνο** η αξία μη-συνταγογραφούμενων — τα rx έχουν κρατική διατίμηση.
 
+### Loyalty v3 — προσφορές & κινήσεις (03/12/2026)
+- `loyalty_config`: `source_mode` (`executions` εξ ορισμού | `executions_and_sales`), `stacking_policy`
+  (`stack_all`|`best_only`|`priority`), `rx_earning_enabled` (false), `rx_earning_accepted {by, at}`.
+- `loyalty_offers` — `{type, name, short_desc, long_desc, terms, tags, is_featured, status, valid_from, valid_to,
+  conditions{product_rules[{field,values}], channels, branches, include_rx, min_purchase_cents},
+  award{type, value, applied_on, free_product_barcode}, limits{max_per_transaction_cents, times_per_contact,
+  contact_cap{period,cents}}, excluded[], redemption{instant:false, expiry_months}, sort_order, deleted_at}`.
+  Ευρετήριο `(tenant_id, sort_order)`. Διαγραφή = soft (`deleted_at`).
+- `loyalty_events` — μία ανά αξιολογημένη πώληση/γεγονός μέλους: `source_ref` (unique ανά tenant,
+  `sale:{dedup_key}`), `type`, `channel`, `patient_ref`, `performed_at`, `spend_cents`, `award_cents`,
+  `lines[]` (**rx γραμμές χωρίς barcode/κατηγορία/μάρκα**), `breakdown[]`, `skipped[]`.
+  Στο `_PATIENT_RELATIONS` (συγχώνευση ασθενών) και στο GDPR export.
+- `loyalty_audit_log` — ποιος άλλαξε ποια προσφορά, πότε.
+- `loyalty_ledger`: οι απονομές γράφονται ως `type:"adjust"` + `kind:"award"`, `offer_id`, `event_ref`,
+  `lines`, `expires_at`, `dedup_key = {event_ref}:{offer_id}` → μετρούν ήδη σε κάθε υπόλοιπο.
+  Ευρετήριο sparse `(tenant_id, patient_ref, kind, offer_id)`.
+
 ## 21. Δίκτυο φαρμακείων & παραστατικά (01/12/2026)
 
 ### `pharmacy_networks` — ένα έγγραφο ανά δίκτυο (unique `head_tenant_id`)

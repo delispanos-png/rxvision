@@ -81,10 +81,12 @@ export const NAV_GROUPS: Group[] = [
     // ΠΡΟΣΩΡΙΝΗ θέση — δεν υπάρχει στο Excel· η σελίδα δεν έχει άλλη είσοδο προς αυτή την καρτέλα
     { label: "Εγγραφή μέλους", en: "Enrol member", icon: UserPlus, href: "/loyalty#enroll", tip: "Γράψε νέο μέλος στο πρόγραμμα πιστότητας.", tip_en: "Enrol a new member in the loyalty programme.", module: "loyalty" },
     { label: "Εξαργυρώσεις", en: "Redemptions", icon: Ticket, href: "/loyalty#redemptions", tip: "Εξαργυρώσεις πόντων: τι ζητήθηκε και τι δόθηκε.", tip_en: "Point redemptions: what was requested and given.", module: "loyalty" },
+    { label: "Κινήσεις πιστότητας", en: "Loyalty activity", icon: ScrollText, href: "/loyalty#events", tip: "Κάθε αγορά και εγγραφή που πέρασε από τις προσφορές: τι δόθηκε και γιατί.", tip_en: "Every purchase and sign-up evaluated by the offers: what was awarded and why.", module: "loyalty" },
     { label: "Ρυθμίσεις", en: "Settings", icon: SlidersHorizontal, module: ["patient_portal", "loyalty"], children: [
       { href: "/portal-admin#services", tip: "Οι υπηρεσίες που προσφέρεις στην πύλη και για ραντεβού.", tip_en: "The services you offer on the portal and for appointments.", label: "Υπηρεσίες", en: "Services", module: "patient_portal" },
       { href: "/loyalty#rewards", tip: "Τα δώρα που μπορούν να πάρουν τα μέλη με τους πόντους τους.", tip_en: "Rewards members can get with their points.", label: "Δώρα και εξαργυρώσεις", en: "Rewards", module: "loyalty" },
       { href: "/loyalty#settings", tip: "Οι κανόνες του προγράμματος: πόσοι πόντοι, πότε και για τι.", tip_en: "Programme rules: how many points, when and for what.", label: "Πρόγραμμα πιστότητας", en: "Loyalty program", module: "loyalty" },
+      { href: "/loyalty#offers", tip: "Προσφορές πιστότητας: cashback σε κατηγορίες, μπόνους εγγραφής/σύστασης, όρια και προσομοιωτής.", tip_en: "Loyalty offers: category cashback, sign-up/referral bonuses, caps and a simulator.", label: "Προσφορές πιστότητας", en: "Loyalty offers", module: "loyalty" },
     ] },
   ] },
   { title: "Ηλεκτρονικό κατάστημα", en: "e-shop", icon: ShoppingBag, items: [

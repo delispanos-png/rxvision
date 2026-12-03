@@ -462,13 +462,14 @@ async def sales(
             # ξαναστείλει ένα καλάθι που μπήκε κανονικά.
             if sale.customer_ref:
                 try:
-                    eligible = sum(l["line_total_cents"] for l in doc["lines"]
-                                   if l.get("kind") != "rx")
+                    # Loyalty v3 (03/12/2026): ΕΝΑ σημείο απόφασης — services/loyalty_program.process_sale.
+                    # «Μόνο εκτελέσεις» → το παλιό «% στο ταμείο» (μη-συνταγογραφούμενα)· «+ ελεύθερες
+                    # πωλήσεις» → μηχανή προσφορών (φάρμακα μόνο αν το επέλεξε ο φαρμακοποιός).
                     ref = await partner_customers.patient_ref_for(ctx.tenant_id, sale.customer_ref)
-                    if ref and eligible > 0:
-                        r = await _loyalty(ctx.tenant_id).earn_from_sale(
-                            ref, eligible, dedup_key=f"pos:earn:{sale.external_id}",
-                            reason="Αγορά στο ταμείο")
+                    if ref:
+                        from app.services import loyalty_program
+                        r = await loyalty_program.process_sale(
+                            ctx.tenant_id, doc, ref, dedup_key=f"pos:earn:{sale.external_id}")
                         if r.get("credited"):
                             points_credited += 1
                             points_cents += int(r.get("cents") or 0)
@@ -786,7 +787,8 @@ a customer's wallet twice, and nobody would notice until they complained.
 1. `GET /v1/loyalty/customers/{customer_ref}` → `balance_cents`
 2. Ask the customer how much to use (≥ `min_redeem_cents`)
 3. `POST /v1/loyalty/redeem`
-4. Apply the discount to the basket **only after** you get `ok: true`
+4. Apply the discount to the basket **only after** you get `ok: true` — and **only to non-prescription
+   lines**: a prescription medicine keeps its regulated price, the wallet never reduces it
 
 > ⚠️ Step 4 matters. Discount first and you can end up giving money away on a redemption that was
 > refused for insufficient balance.

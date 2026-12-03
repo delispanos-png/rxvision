@@ -85,7 +85,15 @@ DEFAULT_CONFIG = {
     # Δώρο γενεθλίων — bonus πόντων τον μήνα των γενεθλίων (από ωμό ΑΜΚΑ λογαριασμού· opt-in).
     "birthday_enabled": False,
     "birthday_bonus_cents": 500,
+    # ── Loyalty v3 (03/12/2026, services/loyalty_program.py) ──
+    "source_mode": "executions",         # executions | executions_and_sales (ανοίγει τη μηχανή προσφορών)
+    "rx_earning_enabled": False,         # απονομή ΚΑΙ από αγορά φαρμάκου — απόφαση/ευθύνη φαρμακοποιού
+    "stacking_policy": "stack_all",      # stack_all | best_only | priority (σειρά προσφορών)
 }
+_ENUMS = {"source_mode": ("executions", "executions_and_sales"),
+          "stacking_policy": ("stack_all", "best_only", "priority"),
+          "adherence_rule": ("per_med", "per_day", "full_day"),
+          "redeem_cart_policy": None}
 
 # lifetime-points tiers (the «πιστότητα» ladder)
 TIERS = [(0, "Bronze"), (400, "Silver"), (1000, "Gold"), (2500, "Platinum")]
@@ -181,11 +189,13 @@ class LoyaltyRepository(BaseRepository):
         doc = await self._db["loyalty_config"].find_one({"tenant_id": self.tenant_id}) or {}
         out = {k: (doc[k] if doc.get(k) is not None else DEFAULT_CONFIG[k]) for k in DEFAULT_CONFIG}
         out["terms"] = doc.get("terms") or DEFAULT_TERMS
+        # ποιος αποδέχτηκε την ευθύνη της απονομής από φάρμακα, και πότε (καταγραφή — loyalty v3)
+        out["rx_earning_accepted"] = doc.get("rx_earning_accepted")
         return out
 
     _BOOL_KEYS = {"enabled", "adherence_points_enabled", "tier_multipliers_enabled",
-                  "referral_enabled", "birthday_enabled", "pos_earn_enabled"}
-    _STR_KEYS = {"adherence_rule", "redeem_cart_policy"}
+                  "referral_enabled", "birthday_enabled", "pos_earn_enabled", "rx_earning_enabled"}
+    _STR_KEYS = {"adherence_rule", "redeem_cart_policy", "source_mode", "stacking_policy"}
     _DICT_KEYS = {"tier_multipliers"}
     _LIST_KEYS = {"campaigns"}
 
@@ -196,6 +206,9 @@ class LoyaltyRepository(BaseRepository):
                 if k in self._BOOL_KEYS:
                     clean[k] = bool(cfg[k])
                 elif k in self._STR_KEYS:
+                    allowed = _ENUMS.get(k)
+                    if allowed and str(cfg[k]) not in allowed:
+                        continue                          # άγνωστη τιμή → κρατά την παλιά
                     clean[k] = str(cfg[k])
                 elif k in self._DICT_KEYS:
                     # tier_multipliers: keep only known tiers, clamp 0–1000% (int)
@@ -266,6 +279,14 @@ class LoyaltyRepository(BaseRepository):
         # Referral μόνο σε ΝΕΑ εγγραφή (όχι σε επανεγγραφή) & αν δόθηκε έγκυρος κωδικός
         if not existed and referred_by_code:
             out["referral"] = await self.apply_referral(str(patient_ref), referred_by_code)
+        if not existed:
+            # Loyalty v3: προσφορές «εγγραφής» (μόνο σε λειτουργία ελεύθερων πωλήσεων — αλλιώς no-op)
+            try:
+                from app.services import loyalty_program
+                out["sign_up_award_cents"] = (await loyalty_program.process_member_event(
+                    self.tenant_id, str(patient_ref), "sign_up")).get("cents", 0)
+            except Exception:  # noqa: BLE001 — η εγγραφή δεν χαλάει ποτέ από προσφορά
+                pass
         return out
 
     # ── referral «σύστησε φίλο» ─────────────────────────────────────────────
@@ -327,7 +348,14 @@ class LoyaltyRepository(BaseRepository):
         credited_n = await self._credit_once(
             str(new_ref), int(cfg.get("referral_referred_cents", 0) or 0),
             source="referral_welcome", dedup_key=f"refw:{new_ref}", reason="Καλωσόρισμα (σύσταση)")
-        return {"ok": True, "referrer_credited": credited_r, "referred_credited": credited_n}
+        offer_cents = 0
+        try:          # Loyalty v3: προσφορές «σύστασης» στον συστήνοντα (no-op εκτός ελεύθερων πωλήσεων)
+            from app.services import loyalty_program
+            offer_cents = (await loyalty_program.process_member_event(self.tenant_id, str(rref), "referral")).get("cents", 0)
+        except Exception:  # noqa: BLE001
+            pass
+        return {"ok": True, "referrer_credited": credited_r, "referred_credited": credited_n,
+                "referral_offer_cents": offer_cents}
 
     async def unenroll(self, patient_ref: str) -> dict:
         await self._db["loyalty_members"].delete_one(

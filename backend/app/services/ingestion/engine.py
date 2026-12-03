@@ -36,7 +36,7 @@ log = logging.getLogger(__name__)
 _PATIENT_RELATIONS = (
     "patient_links", "orders_delivery", "order_subscriptions", "appointments",
     "availability_requests", "rx_requests", "renewal_intents", "loyalty_members",
-    "loyalty_ledger", "advance_dispensings", "med_intake_log", "patient_measurements",
+    "loyalty_ledger", "loyalty_events", "advance_dispensings", "med_intake_log", "patient_measurements",
     "calendar_feeds", "sent_messages")
 _PATIENT_OWNED = (
     "future_prescriptions", "med_reminders", "med_settings", "med_plans", "patient_notes",

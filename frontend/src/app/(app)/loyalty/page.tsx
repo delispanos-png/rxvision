@@ -10,9 +10,11 @@ import { appConfirm } from "@/store/dialogStore";
 import { ModuleGuard } from "@/components/layout/ModuleGuard";
 import { PrintCardButton } from "@/components/loyalty/PrintCard";
 import { DateInput } from "@/components/ui/DateInput";
+import { OffersTab } from "@/components/loyalty/OffersTab";
+import { EventsTab } from "@/components/loyalty/EventsTab";
 
 import { demoMask } from "@/lib/formatters";
-type Cfg = { enabled: boolean; redeem_cart_policy?: "any" | "non_rx_only" | "off"; points_per_refill: number; cents_per_point: number; min_redeem_cents: number; welcome_cents: number; terms?: string; adherence_points_enabled: boolean; adherence_rule: string; points_per_adherence: number; adherence_streak_bonus: number; tier_multipliers_enabled: boolean; tier_multipliers: Record<string, number>; campaigns?: Campaign[]; points_expire_months?: number; referral_enabled?: boolean; referral_referrer_cents?: number; referral_referred_cents?: number; birthday_enabled?: boolean; birthday_bonus_cents?: number; pos_earn_enabled?: boolean; pos_earn_pct?: number };
+type Cfg = { enabled: boolean; redeem_cart_policy?: "any" | "non_rx_only" | "off"; points_per_refill: number; cents_per_point: number; min_redeem_cents: number; welcome_cents: number; terms?: string; adherence_points_enabled: boolean; adherence_rule: string; points_per_adherence: number; adherence_streak_bonus: number; tier_multipliers_enabled: boolean; tier_multipliers: Record<string, number>; campaigns?: Campaign[]; points_expire_months?: number; referral_enabled?: boolean; referral_referrer_cents?: number; referral_referred_cents?: number; birthday_enabled?: boolean; birthday_bonus_cents?: number; pos_earn_enabled?: boolean; pos_earn_pct?: number; source_mode?: "executions" | "executions_and_sales"; stacking_policy?: "stack_all" | "best_only" | "priority"; rx_earning_enabled?: boolean; rx_earning_accepted?: { by?: string; at?: string } | null };
 type Campaign = { name: string; start: string; end: string; multiplier_pct: number };
 type Candidate = { patient_ref: string; name: string; compliance: number | null };
 type Redemption = { _id?: string; id?: string; patient_ref: string; patient_name?: string; cents: number; kind?: string; reason?: string; at: string; voided?: boolean };
@@ -49,7 +51,7 @@ export default function LoyaltyPage() {
   const [tab, setTab] = useState<string>("members");
   // Η καρτέλα οδηγείται ΚΑΙ από το URL hash → κάθε tab = αυτόνομο entry στο μενού «Κάρτες πιστότητας».
   useEffect(() => {
-    const valid = ["members", "enroll", "redemptions", "rewards", "settings"];
+    const valid = ["members", "enroll", "redemptions", "rewards", "settings", "offers", "events"];
     const read = () => { const h = window.location.hash.slice(1); if (valid.includes(h)) setTab(h); };
     read();
     window.addEventListener("hashchange", read);
@@ -94,7 +96,7 @@ export default function LoyaltyPage() {
       <div className="mb-4 flex items-center gap-3">
         <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-rose-500 to-amber-500 text-white shadow-lg"><Gift className="h-6 w-6" /></span>
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">{t("Πιστότητα Πελατών", "Loyalty")} <span className="text-slate-300">·</span> <span className="text-brand-700 dark:text-brand-400">{({ members: t("Μέλη", "Members"), enroll: t("Εγγραφή", "Enrol"), redemptions: t("Εξαργυρώσεις", "Redemptions"), rewards: t("Δώρα & εξαργυρώσεις", "Rewards"), settings: t("Ρυθμίσεις προγράμματος", "Program settings") } as Record<string, string>)[tab]}</span></h1>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">{t("Πιστότητα Πελατών", "Loyalty")} <span className="text-slate-300">·</span> <span className="text-brand-700 dark:text-brand-400">{({ members: t("Μέλη", "Members"), enroll: t("Εγγραφή", "Enrol"), redemptions: t("Εξαργυρώσεις", "Redemptions"), rewards: t("Δώρα & εξαργυρώσεις", "Rewards"), settings: t("Ρυθμίσεις προγράμματος", "Program settings"), offers: t("Προσφορές", "Offers"), events: t("Κινήσεις", "Activity") } as Record<string, string>)[tab]}</span></h1>
           <p className="text-sm text-slate-500">{t("Επίλεξε ενότητα από το μενού «Κάρτες πιστότητας» αριστερά.", "Pick a section from the «Loyalty Cards» menu on the left.")}</p>
         </div>
       </div>
@@ -214,6 +216,8 @@ export default function LoyaltyPage() {
       {tab === "redemptions" && <RedemptionsCard />}
       {tab === "settings" && cfg && <ConfigCard cfg={cfg} />}
       {tab === "rewards" && <RewardsCard />}
+      {tab === "offers" && cfg && <OffersTab salesMode={!!cfg.enabled && cfg.source_mode === "executions_and_sales"} rxEnabled={!!cfg.rx_earning_enabled} />}
+      {tab === "events" && <EventsTab />}
 
       {redeemFor && cfg && <RedeemModal member={redeemFor} cfg={cfg} onClose={() => setRedeemFor(null)} onDone={() => { setRedeemFor(null); qc.invalidateQueries({ queryKey: ["loyalty"] }); }} />}
       {scanOpen && <ScanModal onClose={() => setScanOpen(false)} onCode={(c) => { setScanOpen(false); openByCode(c); }} />}
@@ -271,7 +275,18 @@ function ConfigCard({ cfg }: { cfg: Cfg }) {
   const qc = useQueryClient();
   const [f, setF] = useState({...cfg });
   const save = useMutation({
-    mutationFn: () => api("/loyalty/config", { method: "POST", body: JSON.stringify(f) }),
+    mutationFn: async () => {
+      // Απονομή και από φάρμακα: επιλογή του φαρμακοποιού, με ρητή αποδοχή ευθύνης (καταγράφεται ποιος/πότε).
+      let rx_accept = false;
+      if (f.rx_earning_enabled && !cfg.rx_earning_enabled) {
+        rx_accept = await appConfirm(t(
+          "Ενεργοποιείς απονομή πόντων και από την αγορά φαρμάκων. Η τιμή του φαρμάκου ΔΕΝ αλλάζει και οι πόντοι εξαργυρώνονται ΜΟΝΟ σε άλλα προϊόντα (μη συνταγογραφούμενα, παραφάρμακα, υπηρεσίες). Τα μηνύματα προς τον πελάτη δεν αναφέρουν ποτέ όνομα φαρμάκου. Η επιλογή είναι δική σου ευθύνη και καταγράφεται με το όνομά σου και την ημερομηνία.",
+          "You are enabling points on medicine purchases too. The medicine price does NOT change and points are redeemed ONLY on other products (non-prescription, parapharmacy, services). Customer messages never name a medicine. This is your responsibility and is recorded with your name and date."),
+          { title: t("Απονομή και από φάρμακα", "Award on medicines too"), confirmText: t("Αποδέχομαι", "I accept") });
+        if (!rx_accept) { setF((x) => ({ ...x, rx_earning_enabled: false })); throw new Error("cancelled"); }
+      }
+      return api("/loyalty/config", { method: "POST", body: JSON.stringify({ ...f, rx_accept }) });
+    },
     onSuccess: () => qc.invalidateQueries({ queryKey: ["loyalty"] }),
   });
   const num = (k: keyof Cfg) => (e: React.ChangeEvent<HTMLInputElement>) => setF({...f, [k]: Math.max(0, Math.round(+e.target.value)) });
@@ -290,6 +305,32 @@ function ConfigCard({ cfg }: { cfg: Cfg }) {
           <input type="number" value={f.min_redeem_cents} onChange={num("min_redeem_cents")} className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-800" /></label>
         <label className="text-xs text-slate-500">{t("Δώρο εγγραφής (λεπτά)", "Welcome credit (cents)")}
           <input type="number" value={f.welcome_cents} onChange={num("welcome_cents")} className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-800" /></label>
+      </div>
+      {/* Loyalty v3: πηγή πόντων — μόνο εκτελέσεις (όπως πάντα) ή και ελεύθερες πωλήσεις (ενεργοποιεί τις Προσφορές) */}
+      <div className="mt-3 rounded-xl border border-violet-200 bg-violet-50/60 p-3 dark:border-violet-900/40 dark:bg-violet-950/20">
+        <div className="text-sm font-semibold text-violet-900 dark:text-violet-200">🎯 {t("Πηγή πόντων", "Points source")}</div>
+        <div className="mt-2 grid gap-2 sm:grid-cols-2">
+          {([["executions", t("Μόνο εκτελέσεις συνταγών", "Prescription executions only"), t("Όπως λειτουργεί σήμερα: πόντοι ανά εκτέλεση και συνέπεια.", "As today: points per execution and adherence.")],
+             ["executions_and_sales", t("Εκτελέσεις + ελεύθερες πωλήσεις", "Executions + free sales"), t("Και οι αγορές στο ταμείο (μέσω του εμπορικού σας) περνούν από τις Προσφορές: cashback σε κατηγορίες, μπόνους εγγραφής/σύστασης, όρια, λήξη.", "Till purchases (via your pharmacy system) also go through Offers: category cashback, sign-up/referral bonuses, caps, expiry.")]] as const).map(([v, l, d]) => (
+            <label key={v} className={`cursor-pointer rounded-lg border p-2.5 text-xs ${(f.source_mode ?? "executions") === v ? "border-violet-500 bg-white dark:bg-slate-800" : "border-slate-200 dark:border-slate-700"}`}>
+              <span className="flex items-center gap-2 text-sm font-semibold text-slate-800 dark:text-slate-100"><input type="radio" name="source_mode" checked={(f.source_mode ?? "executions") === v} onChange={() => setF({ ...f, source_mode: v })} /> {l}</span>
+              <span className="mt-1 block text-slate-500">{d}</span>
+            </label>
+          ))}
+        </div>
+        {f.source_mode === "executions_and_sales" && (
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <label className="text-xs text-slate-600 dark:text-slate-300">{t("Όταν ταιριάζουν πολλές προσφορές", "When several offers match")}
+              <select value={f.stacking_policy ?? "stack_all"} onChange={(e) => setF({ ...f, stacking_policy: e.target.value as Cfg["stacking_policy"] })} className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-800">
+                <option value="stack_all">{t("Δίνονται όλες (αθροιστικά)", "All apply (stacked)")}</option>
+                <option value="best_only">{t("Μόνο η καλύτερη για τον πελάτη", "Only the best for the customer")}</option>
+                <option value="priority">{t("Μόνο η πρώτη στη σειρά προτεραιότητας", "Only the first by priority order")}</option>
+              </select></label>
+            <label className="flex items-start gap-2 text-xs text-slate-600 dark:text-slate-300"><input type="checkbox" className="mt-0.5" checked={!!f.rx_earning_enabled} onChange={(e) => setF({ ...f, rx_earning_enabled: e.target.checked })} />
+              <span><b>{t("Απονομή και από αγορά φαρμάκων", "Award on medicine purchases too")}</b><br />{t("Προαιρετικό, με δική σου ευθύνη. Η εξαργύρωση γίνεται πάντα σε άλλο προϊόν.", "Optional, at your discretion. Redemption is always on another product.")}
+                {cfg.rx_earning_enabled && cfg.rx_earning_accepted?.at && <span className="block text-[11px] text-slate-400">{t("Αποδοχή", "Accepted")}: {new Date(cfg.rx_earning_accepted.at).toLocaleDateString("el-GR")}</span>}</span></label>
+          </div>
+        )}
       </div>
       {/* Πολιτική εξαργύρωσης πόντων στο ΚΑΛΑΘΙ της πύλης — παραμετρική ανά φαρμακείο */}
       <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 dark:border-emerald-900/40 dark:bg-emerald-950/20">

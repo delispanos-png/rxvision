@@ -136,6 +136,13 @@ async def export_subject(tenant_id: str, patient_id: str, *, actor_user_id: str 
     consents = await PatientConsentRepository(tenant_id=tenant_id).history(oid)
     gdpr_events = await _repo(tenant_id, "audit_logs").find_all(
         {"subject_id": str(oid), "category": "gdpr"}, sort=[("at", -1)])
+    # Πιστότητα (03/12/2026 — έλειπε ΟΛΟ από την εξαγωγή): συμμετοχή, κινήσεις πορτοφολιού, αξιολογημένες αγορές
+    loyalty = {
+        "membership": await _repo(tenant_id, "loyalty_members").find_one({"patient_ref": str(oid)}),
+        "ledger": await _repo(tenant_id, "loyalty_ledger").find_all({"patient_ref": str(oid)}, sort=[("at", -1)]),
+        "events": await _repo(tenant_id, "loyalty_events").find_all({"patient_ref": str(oid)},
+                                                                    sort=[("performed_at", -1)]),
+    }
 
     bundle = {
         "exported_at": datetime.now(tz=timezone.utc).isoformat(),
@@ -147,6 +154,7 @@ async def export_subject(tenant_id: str, patient_id: str, *, actor_user_id: str 
         "prescription_items": items,
         "future_prescriptions": future,
         "consents": consents,
+        "loyalty": loyalty,
         "gdpr_request_history": gdpr_events,
         "counts": {
             "executions": len(executions), "items": len(items),
@@ -189,6 +197,9 @@ async def erase_subject(tenant_id: str, patient_id: str, *, actor_user_id: str |
     await PatientConsentRepository(tenant_id=tenant_id).record(
         patient_id=oid, channel="all", status="withdrawn", source="gdpr_erasure",
         policy_version=None, actor_user_id=actor_user_id)
+    # 4) Πιστότητα: η ΣΥΜΜΕΤΟΧΗ (όνομα, κωδικός σύστασης) φεύγει — καμία νόμιμη υποχρέωση διατήρησης. Οι
+    #    κινήσεις πορτοφολιού μένουν ψευδωνυμοποιημένες (patient_ref) ως λογιστικό ίχνος.
+    loyalty_res = await _repo(tenant_id, "loyalty_members").delete_many({"patient_ref": str(oid)})
     # NOTE: prescription_executions / prescription_items / future_prescriptions are NOT
     # deleted — statutory pharmacy-law retention (legal hold). They hold only a pseudonymous
     # link (patient_ref) + clinical data, no direct identifiers.
@@ -196,6 +207,7 @@ async def erase_subject(tenant_id: str, patient_id: str, *, actor_user_id: str |
     result = {
         "subject_id": str(oid),
         "contact_deleted": getattr(contact_res, "deleted_count", 0),
+        "loyalty_membership_deleted": getattr(loyalty_res, "deleted_count", 0),
         "identifiers_stripped": list(_DIRECT_IDENTIFIERS),
         "legal_hold_kept": ["prescription_executions", "prescription_items", "future_prescriptions"],
         "erased_at": now.isoformat(),

@@ -130,6 +130,12 @@ INDEXES: list[tuple[str, list[tuple[str, int]], dict]] = [
     ("prescription_executions", [("tenant_id", 1), ("repeat_root", 1)], {}),
     # Ο Σύμβουλος: «επαναλήψεις που λήγουν» σαρώνει παράθυρο valid_until ανά φαρμακείο.
     ("prescription_executions", [("tenant_id", 1), ("valid_until", 1)], {}),
+    # Loyalty v3 (03/12/2026): προσφορές, κινήσεις (μία ανά πώληση — idempotent), ιστορικό αλλαγών
+    ("loyalty_offers", [("tenant_id", 1), ("sort_order", 1)], {}),
+    ("loyalty_events", [("tenant_id", 1), ("source_ref", 1)], {"unique": True}),
+    ("loyalty_events", [("tenant_id", 1), ("performed_at", -1)], {}),
+    ("loyalty_audit_log", [("tenant_id", 1), ("at", -1)], {}),
+    ("loyalty_ledger", [("tenant_id", 1), ("patient_ref", 1), ("kind", 1), ("offer_id", 1)], {"sparse": True}),
     # δίκτυα φαρμακείων (network_service): ένα δίκτυο ανά κεντρικό· υποκαταστήματα → κεντρικό
     ("pharmacy_networks", [("head_tenant_id", 1)], {"unique": True}),
     ("subscriptions", [("network_head", 1)], {"sparse": True}),

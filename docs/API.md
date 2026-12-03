@@ -345,6 +345,23 @@ GS1**. **Δεν αναρτούμε τίποτα σε ΗΔΥΚΑ/HMVO** — το 
 **Ingestion:** `PUT /ingestion/credentials/hdika` → 409, `/ingestion/hdika/setup|discover` → 400, όταν ο κωδικός
 φαρμακείου της ΗΔΥΚΑ είναι ήδη συνδεδεμένος σε ΑΛΛΟ λογαριασμό (`_assert_pharmacy_free`).
 
+## Πιστότητα — Προσφορές & Κινήσεις (03/12/2026 · v1.80.0)
+Όλα με `portal:manage` + module `loyalty`.
+
+| Μέθοδος | Διαδρομή | Τι κάνει |
+|---|---|---|
+| GET | `/loyalty/offers` · `/loyalty/offer-templates` | λίστα προσφορών · έτοιμα πρότυπα |
+| POST · PUT | `/loyalty/offers` · `/loyalty/offers/{id}` | δημιουργία (201) · ενημέρωση — 400 με κωδικό (`name_required`, `percentage_range`, `products_discount_needs_rules`, …) |
+| POST | `/loyalty/offers/{id}/status` · `/copy` · `/loyalty/offers/reorder` | ενεργοποίηση/απενεργοποίηση · αντίγραφο (ανενεργό) · σειρά προτεραιότητας |
+| DELETE | `/loyalty/offers/{id}` | soft delete — οι απονομές που δόθηκαν μένουν |
+| POST | `/loyalty/simulate` | καλάθι → απονομές + `skipped[].reason_el`· **δεν γράφει τίποτα** |
+| GET | `/loyalty/events` · `/loyalty/events/{id}` | κινήσεις με `patient_name` (masking παρουσίασης) και αιτίες |
+| GET | `/loyalty/audit` | ιστορικό αλλαγών προσφορών |
+
+`POST /loyalty/config` δέχεται επιπλέον `source_mode`, `stacking_policy`, `rx_earning_enabled`· η
+ενεργοποίηση του τελευταίου θέλει `rx_accept: true` αλλιώς **400 `rx_accept_required`**. Partner API
+1.2.1: το `POST /v1/sales` περνά από τη μηχανή προσφορών όταν `source_mode = executions_and_sales`.
+
 ## Export (cross-cutting)
 Πολλά list/aggregate endpoints δέχονται `?format=csv|xlsx|pdf` → async export job
 (audited) → `202 Accepted` + `GET /exports/{id}` για το αρχείο (signed URL).
