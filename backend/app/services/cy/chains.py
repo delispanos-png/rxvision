@@ -5,8 +5,12 @@
 
 Μία συνταγή (PrescriptionId) εκτελείται σε `instances` φάσεις. Από τις εκτελέσεις που βλέπουμε σε ΕΜΑΣ:
 - `instance` = η μεγαλύτερη φάση που εκτελέστηκε εδώ· `closed` όταν instance ≥ instances.
-- Επόμενη επίσκεψη = τελευταία εκτέλεση + διάστημα. Διάστημα = η μεγαλύτερη `DosageDurationDays`
-  των γραμμών (συνήθως 28)· αν λείπει (π.χ. αναλώσιμα), DEFAULT_INTERVAL.
+- Επόμενη επίσκεψη = η ημέρα που ΑΝΟΙΓΕΙ η επόμενη φάση, μετρημένη από τη ΣΥΝΤΑΓΟΓΡΑΦΗΣΗ
+  (`PrescriptionEffectiveDate`) — κανόνας ΟΑΥ, επιβεβαιωμένος από τον πελάτη 07/12/2026: φάση 1 από την
+  ημέρα συνταγογράφησης, φάση 2 την 11η ημέρα, κάθε επόμενη +30. Η καθυστέρηση μιας φάσης ΔΕΝ μετακινεί
+  τις επόμενες (`phase_opens`). Επαληθευμένο: 0 από ~3.000 φάσεις εκτελέστηκαν πριν ανοίξουν.
+  Πριν: τελευταία εκτέλεση + διάρκεια δοσολογίας (28) — κάθε καθυστέρηση μετέθετε όλες τις επόμενες.
+  Χωρίς ημερομηνία συνταγογράφησης (σπάνιο) → το παλιό: τελευταία εκτέλεση + διάστημα.
 
 ΥΠΟΘΕΣΕΙΣ ΠΡΟΣ ΕΠΙΒΕΒΑΙΩΣΗ στην πύλη (Discovery): ότι οι φάσεις έχουν σταθερό διάστημα και ότι μια
 φάση που δεν εκτελέστηκε «χάνεται». Τα όρια ζουν ΕΔΩ μόνο — αλλάζουν σε ένα σημείο.
@@ -14,7 +18,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -27,6 +31,30 @@ LOST_AFTER_DAYS = 14  # τόσες ημέρες μετά την αναμενόμ
 SOON_DAYS = 7         # αναμένεται μέσα στις επόμενες 7 ημέρες → «έρχεται σύντομα»
 
 STATUS_ORDER = ("late", "soon", "upcoming", "lost", "closed")
+
+# Σχήμα φάσεων ΟΑΥ (από την ημέρα συνταγογράφησης)
+SECOND_PHASE_DAY = 11
+PHASE_STEP_DAYS = 30
+
+
+def phase_opens(effective: date, k: int) -> date:
+    """Η ημέρα που ανοίγει η φάση `k` (1 = πρώτη) — σταθερή, ανεξάρτητη από το πότε εκτελέστηκαν οι προηγούμενες."""
+    if k <= 1:
+        return effective
+    return effective + timedelta(days=SECOND_PHASE_DAY + PHASE_STEP_DAYS * (k - 2))
+
+
+def _as_date(v: Any) -> date | None:
+    if not v:
+        return None
+    if isinstance(v, datetime):
+        return local_day(v if v.tzinfo else v.replace(tzinfo=timezone.utc))
+    if isinstance(v, date):
+        return v
+    try:
+        return date.fromisoformat(str(v)[:10])
+    except ValueError:
+        return None
 
 
 def local_day(dt: datetime) -> date:
@@ -66,6 +94,7 @@ async def chains(tenant_id: str, *, today: date | None = None,
             "first_at": {"$first": "$dispensed_at"},
             "instance": {"$max": "$instance"},
             "first_instance": {"$min": "$instance"},
+            "effective": {"$first": "$effective_date"},
             "instances": {"$max": "$instances"},
             "durations": {"$last": "$lines.dosage.duration_days"},
             "items": {"$last": "$lines.description"},
@@ -76,10 +105,15 @@ async def chains(tenant_id: str, *, today: date | None = None,
     out = []
     for r in rows:
         last_at = r["last_at"] if isinstance(r["last_at"], datetime) else datetime.fromisoformat(str(r["last_at"]))
-        durs = [d for d in (r.get("durations") or []) if isinstance(d, int) and d > 0]
-        interval = max(durs) if durs else default_interval.get(r.get("kind"), rules["drug_interval_days"])
-        due = local_day(last_at) + timedelta(days=interval)
         instance, instances = int(r.get("instance") or 0), int(r.get("instances") or 0)
+        effective = _as_date(r.get("effective"))
+        if effective:
+            interval = PHASE_STEP_DAYS
+            due = phase_opens(effective, instance + 1)
+        else:
+            durs = [d for d in (r.get("durations") or []) if isinstance(d, int) and d > 0]
+            interval = max(durs) if durs else default_interval.get(r.get("kind"), rules["drug_interval_days"])
+            due = local_day(last_at) + timedelta(days=interval)
         remaining = max(0, instances - instance)
         avg = round((r.get("value") or 0) / max(1, r.get("visits") or 1))
         out.append({
@@ -87,6 +121,7 @@ async def chains(tenant_id: str, *, today: date | None = None,
             "doctor": r.get("doctor"), "last_at": last_at, "first_at": r.get("first_at"),
             "first_instance": int(r.get("first_instance") or instance), "visits": r.get("visits") or 0,
             "next_due": due.isoformat(),
+            "effective_date": effective.isoformat() if effective else None,
             "days_to_due": (due - today).days, "interval_days": interval,
             "instance": instance, "instances": instances, "remaining": remaining,
             "items": [i for i in (r.get("items") or []) if i][:6],
@@ -121,10 +156,16 @@ def adherence(cs: list[dict[str, Any]], today: date) -> dict[str, Any]:
     for c in cs:
         if not c.get("instances") or not c.get("first_at"):
             continue
-        first = c["first_at"] if isinstance(c["first_at"], datetime) else datetime.fromisoformat(str(c["first_at"]))
-        elapsed = (today - local_day(first)).days - c.get("lost_after_days", LOST_AFTER_DAYS) - 1
         possible = c["instances"] - c["first_instance"] + 1
-        exp = min(possible, 1 + (elapsed // c["interval_days"] if elapsed >= 0 else 0))
+        lost_after = c.get("lost_after_days", LOST_AFTER_DAYS)
+        eff = _as_date(c.get("effective_date"))
+        if eff:   # σταθερό σχήμα ΟΑΥ: «έπρεπε» = άνοιξε + πέρασε το περιθώριο
+            exp = 1 + sum(1 for k in range(c["first_instance"] + 1, c["instances"] + 1)
+                          if (today - phase_opens(eff, k)).days > lost_after)
+        else:
+            first = c["first_at"] if isinstance(c["first_at"], datetime) else datetime.fromisoformat(str(c["first_at"]))
+            elapsed = (today - local_day(first)).days - lost_after - 1
+            exp = min(possible, 1 + (elapsed // c["interval_days"] if elapsed >= 0 else 0))
         got = min(possible, c["visits"])   # φάσεις που εκτελέστηκαν ΕΔΩ (μία εκτέλεση = μία φάση)
         expected += exp
         done += min(got, exp)

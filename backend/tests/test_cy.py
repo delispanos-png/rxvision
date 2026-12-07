@@ -286,9 +286,17 @@ def test_classify_thresholds():
     assert classify(instance=2, instances=6, due=d - timedelta(days=LOST_AFTER_DAYS + 1), today=d) == "lost"
 
 
-def _rx(rx: str, disp: str, nid: str, ts: str, k: int, n: int = 6) -> bytes:
-    """Μικρή εκτέλεση φαρμάκου με ρυθμιζόμενη συνταγή/ασθενή/ώρα/φάση (συνθετική)."""
-    x = DRUG_XML.replace("<PrescriptionId>11111111", f"<PrescriptionId>{rx}")
+def _rx(rx: str, disp: str, nid: str, ts: str, k: int, n: int = 6, eff: str | None = None) -> bytes:
+    """Μικρή εκτέλεση φαρμάκου με ρυθμιζόμενη συνταγή/ασθενή/ώρα/φάση (συνθετική).
+
+    Η ημερομηνία συνταγογράφησης (`eff`), αν δεν δοθεί, βγαίνει ρεαλιστικά από την εκτέλεση:
+    η φάση k εκτελέστηκε τη μέρα που άνοιξε (κανόνας ΟΑΥ: +11, μετά ανά 30)."""
+    from datetime import date as _d, timedelta as _td
+    if eff is None:
+        day = _d.fromisoformat(ts[:10])
+        eff = (day - _td(days=0 if k <= 1 else 11 + 30 * (k - 2))).isoformat()
+    x = DRUG_XML.replace("<PrescriptionEffectiveDate>2026-07-06<", f"<PrescriptionEffectiveDate>{eff}<")
+    x = x.replace("<PrescriptionId>11111111", f"<PrescriptionId>{rx}")
     x = x.replace("<DispensingId>22222222", f"<DispensingId>{disp}")
     x = x.replace("<BeneficiaryId>0000999001", f"<BeneficiaryId>{nid}")
     # ο πελάτης αναγνωρίζεται ΠΡΩΤΑ από τον κωδικό ΟΑΥ → μοναδικός ανά πελάτη στο τεστ
@@ -304,7 +312,7 @@ async def test_open_and_lost_customers(mem):
     from app.services.cy import chains
     from app.services.cy.importer import import_files
     files = [
-        # Α: έρχεται κανονικά — 2/6 πριν 20 ημέρες → αναμένεται σε ~8 ημέρες
+        # Α: έρχεται κανονικά — 2/6 πριν 20 ημέρες → η 3η ανοίγει 30 ημέρες μετά τη 2η (27/11)
         ("1", _rx("R1", "D1", "N-A", "2026-10-28 10:00:00 +0200", 2)),
         # Β: 3/6 πριν 3 μήνες και ΤΙΠΟΤΑ μετά → χαμένος πελάτης
         ("2", _rx("R2", "D2", "N-B", "2026-08-10 10:00:00 +0300", 3)),
@@ -319,7 +327,7 @@ async def test_open_and_lost_customers(mem):
     op = await chains.open_prescriptions(CY, today=today)
     by = {c["prescription_id"]: c for c in op["items"]}
     assert "R5" not in by, "κλειστή συνταγή δεν είναι ανοιχτή"
-    assert by["R1"]["status"] in ("soon", "upcoming") and by["R1"]["next_due"] == "2026-11-25"
+    assert by["R1"]["status"] in ("soon", "upcoming") and by["R1"]["next_due"] == "2026-11-27"
     assert by["R2"]["status"] == "lost" and by["R3"]["status"] == "lost"
     assert by["R1"]["patient_name"] == "ΑΝΔΡΕΑΣ ΣΥΝΘΕΤΙΚΟΥ"
     assert by["R2"]["value_at_stake_cents"] == 2442 * 3, "3 φάσεις που απομένουν × μέση αξία"
@@ -574,7 +582,8 @@ async def test_cy_portal_customer_side(mem, monkeypatch):
 
     from app.services.cy.importer import import_files
     ts = (datetime.now() - timedelta(days=25)).strftime("%Y-%m-%d 10:00:00 +0200")
-    x = (DRUG_XML.replace("<PrescriptionId>11111111", "<PrescriptionId>R77").replace("<DispensingId>22222222", "<DispensingId>D77")
+    eff = (datetime.now() - timedelta(days=36)).strftime("%Y-%m-%d")   # 2/6 άνοιξε +11 → εκτελέστηκε τότε
+    x = (DRUG_XML.replace("<PrescriptionEffectiveDate>2026-07-06<", f"<PrescriptionEffectiveDate>{eff}<").replace("<PrescriptionId>11111111", "<PrescriptionId>R77").replace("<DispensingId>22222222", "<DispensingId>D77")
          .replace("2026-11-17 09:05:18 +0200", ts).replace("<CurrentDispInstance>6<", "<CurrentDispInstance>2<"))
     await import_files(CY, [("b.xml", x.encode())], pepper="p")
     rx = (await pr.my_prescriptions(ctx=ctx))["items"]
@@ -813,10 +822,10 @@ async def test_next_step_push_once_per_phase(mem, monkeypatch):
         sent.append((title, body, kind))
         return 1
     monkeypatch.setattr(push_service, "send_to_account", _push)
-    # 20/10 + 28 = 17/11 → στις 16/11 είναι 1 ημέρα πριν
-    r = await reminders.next_step_pushes(today=date(2026, 11, 16))
-    assert r["sent"] == 1 and "3/6" in sent[0][1] and "17/11" in sent[0][1] and sent[0][2] == "reminder"
-    again = await reminders.next_step_pushes(today=date(2026, 11, 17))
+    # συνταγογράφηση 09/10 → η 3/6 ανοίγει 09/10 + 41 = 19/11 → στις 18/11 είναι 1 ημέρα πριν
+    r = await reminders.next_step_pushes(today=date(2026, 11, 18))
+    assert r["sent"] == 1 and "3/6" in sent[0][1] and "19/11" in sent[0][1] and sent[0][2] == "reminder"
+    again = await reminders.next_step_pushes(today=date(2026, 11, 19))
     assert again["sent"] == 0, "μία φορά ανά φάση"
 
 
@@ -1468,9 +1477,11 @@ async def _phase1_seed(mem, monkeypatch):
          "name": "CLOPIDOGREL", "barcodes": [], "gesy": {"ATC": "B01AC04-1"}}}])
     now = datetime.now(timezone.utc)
     ts = lambda d: (now - timedelta(days=d)).strftime("%Y-%m-%d %H:%M:%S +0000")  # noqa: E731
-    x1 = DRUG_XML.replace("2026-11-17 09:05:18 +0200", ts(30)).replace("<CurrentDispInstance>6<", "<CurrentDispInstance>1<")
+    # ρεαλιστική συνταγή: συνταγογράφηση = 1η εκτέλεση (πριν 30 ημέρες)
+    rx_day = DRUG_XML.replace("<PrescriptionEffectiveDate>2026-07-06<", f"<PrescriptionEffectiveDate>{ts(30)[:10]}<")
+    x1 = rx_day.replace("2026-11-17 09:05:18 +0200", ts(30)).replace("<CurrentDispInstance>6<", "<CurrentDispInstance>1<")
     x1 = x1.replace("<DispensingId>22222222", "<DispensingId>P1A")
-    x2 = DRUG_XML.replace("2026-11-17 09:05:18 +0200", ts(2)).replace("<CurrentDispInstance>6<", "<CurrentDispInstance>2<")
+    x2 = rx_day.replace("2026-11-17 09:05:18 +0200", ts(2)).replace("<CurrentDispInstance>6<", "<CurrentDispInstance>2<")
     x2 = x2.replace("<DispensingId>22222222", "<DispensingId>P1B")
     await import_files(CY, [("a.xml", x1.encode()), ("b.xml", x2.encode())], pepper="p")
     return (await mem["cy_patients"].find_one({}))["pseudo_id"]
@@ -2741,3 +2752,20 @@ async def test_cy_reconcile_brake_on_empty_source(monkeypatch):
     r = await CyDispensingRepository(tenant_id="C1", include_cancelled=True).reconcile_with_source(
         set(), since=now - timedelta(days=10))
     assert r["skipped"] is True and await db.cy_dispensings.count_documents({"cancelled": True}) == 0
+
+
+def test_cy_phase_schedule_from_prescribing_date():
+    """Κανόνας ΟΑΥ (επιβεβαίωση πελάτη 07/12/2026): φάσεις από τη ΣΥΝΤΑΓΟΓΡΑΦΗΣΗ — 1η από την ημέρα έκδοσης,
+    2η την 11η ημέρα, μετά +30. Πραγματικό παράδειγμα: έκδοση 27/07 → 5η 05/11, 6η 05/12."""
+    from datetime import date
+    from app.services.cy.chains import adherence, phase_opens
+    eff = date(2026, 7, 27)
+    assert phase_opens(eff, 1) == eff
+    assert phase_opens(eff, 2) == date(2026, 8, 7)
+    assert phase_opens(eff, 5) == date(2026, 11, 5) and phase_opens(eff, 6) == date(2026, 12, 5)
+    # η καθυστέρηση ΔΕΝ μετακινεί: 6 φάσεις, εκτελέστηκαν εδώ 1 και 2 (η 2 αργά)· σήμερα 21/10 έπρεπε 1–4
+    c = {"instances": 6, "first_instance": 1, "visits": 2, "first_at": "2026-07-28T09:00:00+00:00",
+         "interval_days": 30, "lost_after_days": 14, "effective_date": "2026-07-27",
+         "status": "late", "value_at_stake_cents": 0, "next_due": "2026-09-06"}
+    a = adherence([c], date(2026, 10, 21))
+    assert a["missed"] == 2 and a["compliance"] == 50   # φάσεις 3 (06/09) και 4 (06/10) πέρασαν +14
