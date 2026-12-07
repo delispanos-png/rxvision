@@ -44,7 +44,8 @@ def _vacc_row(v: dict, demo: bool = False) -> dict:
         "external_id": v.get("barcode") or v.get("external_id"), "is_vaccination": True,
         "executed_at": v.get("executed_at"), "source": "INFLUENZA",
         "patient_name": v.get("patient_name"), "amka": v.get("amka"),
-        "fund_name": v.get("vaccine_name") or "Εμβόλιο Γρίπης",     # vaccine shown in the fund column
+        # ταμείο του ασφαλισμένου (από 07/12/2026)· παλιές εγγραφές χωρίς ταμείο → το εμβόλιο, όπως πριν
+        "fund_name": v.get("fund_code") or v.get("vaccine_name") or "Εμβόλιο Γρίπης",
         "fund_general": v.get("vaccine_name") or "Εμβόλιο Γρίπης",
         "status": "cancelled" if v.get("cancelled") else "executed",
         "has_unexecuted_substances": False,

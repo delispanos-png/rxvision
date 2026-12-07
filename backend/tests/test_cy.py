@@ -2059,7 +2059,8 @@ async def test_cy_warehouse_never_mixes_pack_sizes(mem):
 
 
 def test_cy_demo_masks_people_not_medicines():
-    """«Λειτουργία παρουσίασης» Κύπρου (20/11/2026): πρόσωπα κρυμμένα, φάρμακα/προσωπικό ορατά.
+    """«Λειτουργία παρουσίασης» Κύπρου (20/11/2026): πρόσωπα κρυμμένα, φάρμακα ορατά. Από 07/12/2026 κρύβεται
+    ΚΑΙ το προσωπικό (υπάλληλοι πύλης ΓεΣΥ: «Υπάλληλοι» + «από …» στις εκτελέσεις).
     ΓεΣΥ = «ΟΝΟΜΑ ΕΠΙΘΕΤΟ» → κρύβεται το ΕΠΙΘΕΤΟ (τελευταίες λέξεις), όχι το μικρό όνομα."""
     from app.services.cy.masking import mask_tree
     from app.utils.masking import set_given_name_first
@@ -2074,7 +2075,8 @@ def test_cy_demo_masks_people_not_medicines():
             "doctors": ["ΑΝΔΡΕΑΣ ΓΕΩΡΓΙΟΥ"],
             "rows": [{"doctor_id": "d1", "name": "ΑΝΔΡΕΑΣ ΓΕΩΡΓΙΟΥ"}, {"patient_id": "p1", "name": "ΜΑΡΙΑ ΙΩΑΝΝΟΥ"},
                      {"key": "x", "name": "CLEXANE 40"}],
-            "staff": [{"username": "u1", "name": "Υπάλληλος"}]})
+            "staff": [{"username": "epapadopoulou", "name": "ΕΛΕΝΗ ΠΑΠΑΔΟΠΟΥΛΟΥ"}],
+            "dispensing": {"user": "ΕΛΕΝΗ ΠΑΠΑΔΟΠΟΥΛΟΥ"}})
     finally:
         set_given_name_first(False)
     assert out["patient"]["full_name"] == "ΜΑΡΙΑ Ι****" and out["patient"]["hio_code"] == "****"
@@ -2085,7 +2087,8 @@ def test_cy_demo_masks_people_not_medicines():
     assert out["doctor"]["name"] == "ΑΝΔΡΕΑΣ Γ****" and out["doctor"]["phones"] == ["****"]
     assert out["doctors"] == ["ΑΝΔΡΕΑΣ Γ****"]
     assert [r["name"] for r in out["rows"]] == ["ΑΝΔΡΕΑΣ Γ****", "ΜΑΡΙΑ Ι****", "CLEXANE 40"]
-    assert out["staff"][0]["name"] == "Υπάλληλος"
+    assert out["staff"][0] == {"username": "e****", "name": "ΕΛΕΝΗ Π****"}
+    assert out["dispensing"]["user"] == "ΕΛΕΝΗ Π****"
 
 
 def test_mask_name_order_greek_vs_cyprus():
@@ -2696,3 +2699,45 @@ async def test_cy_g6pd_and_notes_survive_reimport_and_gdpr_erase(mem, monkeypatc
     await cy_gdpr.erase(CY, f"cy:{ref}")
     assert await repo.list_notes("", patient_id=ref) == [], "τα σχόλια σβήνονται με τη διαγραφή GDPR"
     assert "clinical" not in await mem["cy_patients"].find_one({"pseudo_id": ref})
+
+
+async def test_cy_cancelled_dispensing_reconcile(monkeypatch):
+    """07/12/2026: η πύλη ΓεΣΥ δεν στέλνει «ακυρωμένη» — η εκτέλεση εξαφανίζεται (έως 10 ημέρες μετά).
+    Όσες λείπουν από την πηγή → ακυρωμένες (όχι διαγραφή), έξω από ΚΑΘΕ μέτρηση· αν ξαναφανούν → πίσω."""
+    from datetime import datetime, timedelta, timezone
+    from mongomock_motor import AsyncMongoMockClient
+    import app.repositories.base as base
+    from app.repositories.cy import CyDispensingRepository
+    db = AsyncMongoMockClient()["cyrec"]
+    monkeypatch.setattr(base.db_resolver, "resolve", lambda **kw: db)
+    now = datetime.now(tz=timezone.utc)
+    await db.cy_dispensings.insert_many([
+        {"tenant_id": "C1", "dispensing_id": "1", "dispensed_at": now - timedelta(days=2), "totals": {"hio": 100}},
+        {"tenant_id": "C1", "dispensing_id": "2", "dispensed_at": now - timedelta(days=3), "totals": {"hio": 200}},
+        {"tenant_id": "C1", "dispensing_id": "3", "dispensed_at": now - timedelta(days=40), "totals": {"hio": 300}},
+        {"tenant_id": "C2", "dispensing_id": "9", "dispensed_at": now - timedelta(days=1), "totals": {"hio": 1}}])
+    sync = CyDispensingRepository(tenant_id="C1", include_cancelled=True)
+    r = await sync.reconcile_with_source({"1"}, since=now - timedelta(days=10))
+    assert r == {"cancelled": 1, "restored": 0, "skipped": False}          # η «3» είναι κλειδωμένη: ανέγγιχτη
+    view = CyDispensingRepository(tenant_id="C1")
+    assert {d["dispensing_id"] for d in await view.find_all({})} == {"1", "3"}
+    tot = await view.aggregate([{"$group": {"_id": None, "hio": {"$sum": "$totals.hio"}}}])
+    assert tot[0]["hio"] == 400
+    assert (await db.cy_dispensings.find_one({"dispensing_id": "9"})).get("cancelled") is None   # άλλο φαρμακείο
+    r = await sync.reconcile_with_source({"1", "2"}, since=now - timedelta(days=10))
+    assert r["restored"] == 1 and len(await view.find_all({})) == 3
+
+
+async def test_cy_reconcile_brake_on_empty_source(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from mongomock_motor import AsyncMongoMockClient
+    import app.repositories.base as base
+    from app.repositories.cy import CyDispensingRepository
+    db = AsyncMongoMockClient()["cybrake"]
+    monkeypatch.setattr(base.db_resolver, "resolve", lambda **kw: db)
+    now = datetime.now(tz=timezone.utc)
+    await db.cy_dispensings.insert_many([{"tenant_id": "C1", "dispensing_id": str(i),
+                                          "dispensed_at": now - timedelta(days=1)} for i in range(30)])
+    r = await CyDispensingRepository(tenant_id="C1", include_cancelled=True).reconcile_with_source(
+        set(), since=now - timedelta(days=10))
+    assert r["skipped"] is True and await db.cy_dispensings.count_documents({"cancelled": True}) == 0

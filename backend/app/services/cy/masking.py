@@ -7,7 +7,10 @@
 Ίδιο ύφος με την Ελλάδα (`utils/masking.py`): επίθετο → «Π****», μικρό όνομα ορατό· κωδικός ΟΑΥ, κινητό,
 email, τηλέφωνα → «****». Το σκέτο κλειδί `name` είναι ΣΥΝΗΘΩΣ φάρμακο/είδος στην Κύπρο, άρα κρύβεται
 ΜΟΝΟ όταν το dict είναι προφανώς πρόσωπο (έχει `doctor_id` / `patient_id` / `patient_ref`, ή βρίσκεται
-κάτω από `doctor` / `doctors`). Ονόματα φαρμάκων, προμηθευτών και προσωπικού ΔΕΝ κρύβονται.
+κάτω από `doctor` / `doctors`). Ονόματα φαρμάκων και προμηθευτών ΔΕΝ κρύβονται.
+
+ΠΡΟΣΩΠΙΚΟ (07/12/2026, ιδιοκτήτης): οι υπάλληλοι της πύλης ΓεΣΥ ΕΙΝΑΙ πρόσωπα → κρύβονται κι αυτοί:
+`user` (όνομα υπαλλήλου στις εκτελέσεις) και κάθε dict με `username` (οθόνη «Υπάλληλοι»: όνομα + username).
 """
 
 from __future__ import annotations
@@ -20,9 +23,14 @@ from fastapi.routing import APIRoute
 
 from app.utils.masking import REDACT, mask_name
 
-_NAME_KEYS = frozenset({"full_name", "patient_name", "prescriber_name", "member_name"})
+_NAME_KEYS = frozenset({"full_name", "patient_name", "prescriber_name", "member_name", "user"})
 _REDACT_KEYS = frozenset({"hio_code", "amka", "mobile", "email", "phone", "telephone", "id_number"})
-_PERSON_MARKERS = ("doctor_id", "patient_id", "patient_ref")
+_PERSON_MARKERS = ("doctor_id", "patient_id", "patient_ref", "username")
+
+
+def _mask_username(u: str) -> str:
+    """Το username της πύλης συνήθως περιέχει το επίθετο → μόνο το πρώτο γράμμα."""
+    return f"{u[:1]}****" if u else u
 
 
 def _person(d: dict) -> dict:
@@ -45,6 +53,8 @@ def mask_tree(obj: Any) -> Any:
     for k, v in obj.items():
         if k in _NAME_KEYS and isinstance(v, str):
             out[k] = mask_name(v, True)
+        elif k == "username" and isinstance(v, str):
+            out[k] = _mask_username(v)
         elif k in _REDACT_KEYS and isinstance(v, str) and v:
             out[k] = REDACT
         elif k == "phones" and isinstance(v, list):

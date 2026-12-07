@@ -41,8 +41,32 @@ class CyPatientRepository(BaseRepository):
             upsert=True)
 
 
+#: Εκτέλεση που ΑΚΥΡΩΘΗΚΕ στην πύλη ΓεΣΥ (εξαφανίστηκε από την πηγή μέσα στις 10 ημέρες) — μένει για
+#: ιστορικό, αλλά ΔΕΝ μετράει πουθενά. Το φίλτρο μπαίνει ΕΔΩ, μία φορά, για όλες τις οθόνες.
+ACTIVE = {"cancelled": {"$ne": True}}
+#: «όλες, και οι ακυρωμένες» — το `None` πιάνει και τις εγγραφές χωρίς το πεδίο
+ANY_STATE = {"cancelled": {"$in": [True, False, None]}}
+
+
 class CyDispensingRepository(BaseRepository):
+    """Κάθε ανάγνωση/aggregation εξαιρεί ΑΥΤΟΜΑΤΑ τις ακυρωμένες εκτελέσεις (`ACTIVE`). Για να τις
+    δεις κι αυτές: `include_cancelled=True` (μόνο ο συγχρονισμός/η συμφωνία με την πηγή)."""
     collection_name = "cy_dispensings"
+
+    def __init__(self, *, tenant_id: str, include_cancelled: bool = False, **kw) -> None:
+        super().__init__(tenant_id=tenant_id, **kw)
+        self.include_cancelled = include_cancelled
+
+    def _scope(self, query: dict[str, Any] | None = None) -> dict[str, Any]:
+        base = super()._scope(query)
+        if self.include_cancelled or "cancelled" in (query or {}):
+            return base
+        return {**ACTIVE, **base}
+
+    async def aggregate(self, pipeline: list[dict]) -> list[dict]:
+        if self.include_cancelled:
+            return await super().aggregate(pipeline)
+        return await super().aggregate([{"$match": ACTIVE}, *pipeline])
 
     async def save(self, doc: dict) -> str:
         """Αποθήκευση μιας εκτέλεσης με ΕΚΔΟΣΕΙΣ. Επιστρέφει "new" | "duplicate" | "updated" | "stale".
@@ -54,7 +78,8 @@ class CyDispensingRepository(BaseRepository):
         - ίδιο `content_hash` → "duplicate" (τίποτα δεν αλλάζει)
         - παλαιότερο `dispensed_at` από το αποθηκευμένο → "stale" (δεν γυρνάμε πίσω)
         """
-        cur = await self._coll.find_one(self._scope({"dispensing_id": doc["dispensing_id"]}),
+        key = {"dispensing_id": doc["dispensing_id"], **ANY_STATE}    # και ακυρωμένη: ίδιο DispensingId
+        cur = await self._coll.find_one(self._scope(key),
                                         {"content_hash": 1, "dispensed_at": 1, "totals": 1, "versions": 1})
         if cur is None:
             try:
@@ -70,12 +95,37 @@ class CyDispensingRepository(BaseRepository):
         if old_at and new_at and _aware(new_at) < _aware(old_at):
             return "stale"
         await self.update_one(
-            {"dispensing_id": doc["dispensing_id"]},
-            {"$set": {**doc, "corrected_at": _now()},
+            key,
+            # ήρθε ξανά από την πηγή → ΔΕΝ είναι ακυρωμένη
+            {"$set": {**doc, "corrected_at": _now(), "cancelled": False},
              "$inc": {"versions": 1},
              "$push": {"history": {"$each": [{"at": _now(), "content_hash": cur.get("content_hash"),
                                               "totals": cur.get("totals")}], "$slice": -10}}})
         return "updated"
+
+    async def reconcile_with_source(self, source_ids: set[str], *, since: datetime) -> dict[str, Any]:
+        """Συμφωνία με την πηγή για τις εκτελέσεις από `since` (το «ανοιχτό» παράθυρο 10 ημερών).
+        Η πύλη ΓεΣΥ δεν στέλνει «ακυρωμένη»: η εκτέλεση απλώς ΕΞΑΦΑΝΙΖΕΤΑΙ. Όσες έχουμε αλλά λείπουν από
+        την πηγή → `cancelled` (όχι διαγραφή)· όσες είχαμε ακυρωμένες και ξαναφάνηκαν → πίσω ενεργές.
+        ΦΡΕΝΟ: αν λείπει πάνω από το 30% (και >20) του παραθύρου, κάτι πάει στραβά στην πηγή → τίποτα."""
+        ours = await self._coll.find(
+            self._scope({"dispensed_at": {"$gte": since}, **ANY_STATE}),
+            {"dispensing_id": 1, "cancelled": 1}).to_list(None)
+        missing = [d["dispensing_id"] for d in ours
+                   if str(d["dispensing_id"]) not in source_ids and not d.get("cancelled")]
+        back = [d["dispensing_id"] for d in ours if str(d["dispensing_id"]) in source_ids and d.get("cancelled")]
+        if len(missing) > 20 and len(missing) > 0.3 * len(ours):
+            return {"cancelled": 0, "restored": 0, "skipped": True, "missing": len(missing)}
+        now = _now()
+        if missing:
+            await self._coll.update_many(
+                self._scope({"dispensing_id": {"$in": missing}, **ANY_STATE}),
+                {"$set": {"cancelled": True, "cancelled_at": now, "cancel_reason": "missing_from_source"}})
+        if back:
+            await self._coll.update_many(
+                self._scope({"dispensing_id": {"$in": back}, **ANY_STATE}),
+                {"$set": {"cancelled": False, "restored_at": now}})
+        return {"cancelled": len(missing), "restored": len(back), "skipped": False}
 
     async def overview(self) -> dict[str, Any]:
         """Σύνολα εκτελέσεων. Οι καταστάσεις συνταγών (ανοιχτές/χαμένες) ΔΕΝ υπολογίζονται εδώ —

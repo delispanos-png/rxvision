@@ -41,6 +41,10 @@ def _map(rec: dict, tenant_id: str, pepper: str, now: datetime) -> dict:
     cancelled = bool(cancel_date) or (
         st.get("id") != 6 and "ΕΚΤΕΛΕΣ" not in str(st.get("name") or "").upper())
     icd = rec.get("icd10") if isinstance(rec.get("icd10"), dict) else {}
+    # ΤΑΜΕΙΟ του ασφαλισμένου (patient.socialInsurance) — η ΗΔΥΚΑ το δίνει· ο ΙΔΙΟΣ σύντομος κωδικός με τις
+    # συνταγές (π.χ. «Τ.Υ.Π.Ε.Τ.», «Ε.Δ.Ο.Ε.Α.Π.»). Χωρίς αυτό ΚΑΘΕ εμβολιασμός 92… πήγαινε στο «ΕΟΠΥΥ -
+    # Εμβόλια» στο κλείσιμο/έλεγχο (07/12/2026). Το ΑΜΑ ΔΕΝ κρατιέται — δεν χρειάζεται.
+    si = pat.get("socialInsurance") if isinstance(pat.get("socialInsurance"), dict) else {}
     return {
         "tenant_id": tenant_id, "source": "INFLUENZA", "external_id": str(rec.get("id")),
         "barcode": rec.get("barcode"),                # the vaccination/prescription barcode (e.g. 9260…)
@@ -67,6 +71,9 @@ def _map(rec: dict, tenant_id: str, pepper: str, now: datetime) -> dict:
         "insurance_part": _cents(rec.get("insurancePartAmt")),
         "patient_part": _cents(rec.get("patientPartAmt")),
         "icd10": rec.get("icd10"), "quantity": rec.get("quantity"),
+        "fund_code": (str(si.get("socInsShortName") or "").strip() or None),
+        "fund_name": (str(si.get("socInsName") or "").strip() or None),
+        "fund_hdika_id": si.get("id"),
         "updated_at": now,
     }
 

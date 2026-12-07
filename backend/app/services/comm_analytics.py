@@ -133,7 +133,7 @@ async def overview(tenant_id: str, days: int = 30) -> dict:
         # Κύπρος: «πέρασαν μετά» = εκτέλεση ΓεΣΥ στο διάστημα
         came += len(await db["cy_dispensings"].distinct(   # tenant-ok: tenant_id στο φίλτρο
             "patient_ref", {"tenant_id": tenant_id, "patient_ref": {"$in": cy_refs},
-                            "dispensed_at": {"$gte": since}}))
+                            "dispensed_at": {"$gte": since}, "cancelled": {"$ne": True}}))
         refs = {r for r in refs if not str(r).startswith("cy:")}
     if refs:
         came += len(await db["prescription_executions"].distinct(

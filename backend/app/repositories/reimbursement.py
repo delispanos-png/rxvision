@@ -112,15 +112,30 @@ class ReimbursementRepository(BaseRepository):
         return {f["_id"]: f.get("name") or f.get("fund_name") or "—"
                 async for f in self._db["insurance_funds"].find({"tenant_id": self.tenant_id})}
 
-    async def _fund_meta(self) -> dict:
-        """fund_id → {name, group, is_eopyy} using the admin fund-grouping (the 'ΕΟΠΥΥ' group
-        lists every ΕΟΠΥΥ-administered fund). Funds not in any group map to themselves (standalone)."""
-        grouping: dict = {}  # fund code → (group_name, is_eopyy)
+    async def _fund_grouping(self) -> dict:
+        """fund code (σύντομο όνομα ΗΔΥΚΑ) → (group_name, is_eopyy) από την ομαδοποίηση του adminpanel."""
+        grouping: dict = {}
         async for g in self._db["fund_groups"].find({}):  # tenant-ok: shared platform grouping
             gname = g.get("name") or ""
             is_eo = "ΕΟΠΥΥ" in gname.upper() or "EOPYY" in gname.upper()
             for code in g.get("codes", []):
                 grouping[code] = (gname, is_eo)
+        return grouping
+
+    @staticmethod
+    def vacc_group(fund_code: str | None, grouping: dict) -> tuple[str, bool]:
+        """ΕΝΑΣ ορισμός: σε ποια υποβολή πάει ένας εμβολιασμός φαρμακείου (92…). Ταμείο της ομάδας ΕΟΠΥΥ
+        → «ΕΟΠΥΥ - Εμβόλια»· άλλο ταμείο (Τ.Υ.Π.Ε.Τ., Ε.Δ.Ο.Ε.Α.Π. …) → η ΔΙΚΗ του ομάδα, όπως οι συνταγές.
+        Χωρίς ταμείο (εγγραφές πριν τον επόμενο συγχρονισμό) → ΕΟΠΥΥ, όπως πριν."""
+        if not fund_code:
+            return EOPYY_VAC, True
+        grp, is_eo = grouping.get(fund_code, (fund_code, False))
+        return (EOPYY_VAC, True) if is_eo else (grp, False)
+
+    async def _fund_meta(self) -> dict:
+        """fund_id → {name, group, is_eopyy} using the admin fund-grouping (the 'ΕΟΠΥΥ' group
+        lists every ΕΟΠΥΥ-administered fund). Funds not in any group map to themselves (standalone)."""
+        grouping = await self._fund_grouping()  # fund code → (group_name, is_eopyy)
         out = {}
         async for f in self._db["insurance_funds"].find({"tenant_id": self.tenant_id}):
             name = f.get("name") or f.get("fund_name") or "—"
@@ -136,14 +151,18 @@ class ReimbursementRepository(BaseRepository):
         και αναλυτική κατάθεση (27/10/2026: έλειπαν από τα δύο τελευταία). Ίδιο φίλτρο με το Dashboard
         (`PrescriptionRepository._PV_MATCH`)."""
         from app.repositories.prescriptions import PrescriptionRepository
+        grouping = await self._fund_grouping()
         out = []
         async for v in self._db["vaccinations"].find(
                 {"tenant_id": self.tenant_id, **PrescriptionRepository._PV_MATCH,
                  "executed_at": {"$gte": start, "$lt": end}},
                 {"barcode": 1, "executed_at": 1, "insurance_part": 1, "total_price": 1, "patient_part": 1,
-                 "vaccine_name": 1, "patient_name": 1}):
+                 "vaccine_name": 1, "patient_name": 1, "fund_code": 1, "fund_name": 1}):
             at = v["executed_at"]
+            grp, is_eo = self.vacc_group(v.get("fund_code"), grouping)
             out.append({"_id": v["_id"], "barcode": str(v["barcode"]), "executed_at": at,
+                        "group": grp, "is_eopyy": is_eo, "fund_code": v.get("fund_code"),
+                        "fund_name": v.get("fund_name"),
                         "day": at.strftime("%Y-%m-%d"), "claim": int(v.get("insurance_part") or 0),
                         "retail": int(v.get("total_price") or 0), "patient": int(v.get("patient_part") or 0),
                         "vaccine_name": v.get("vaccine_name"), "patient_name": v.get("patient_name")})
@@ -267,15 +286,17 @@ class ReimbursementRepository(BaseRepository):
                             "rx": hundred["rx"], "retail": hundred["retail"], "claim": 0,
                             "patient": hundred["patient"], "rebate": 0, "discount": 0, "receipt": 0})
 
-        # Εμβολιασμοί φαρμακείου (92…) → ΙΔΙΑ υποβολή με «ΕΟΠΥΥ - Εμβόλια» (ιδιοκτήτης 27/10/2026)
+        # Εμβολιασμοί φαρμακείου (92…) → «ΕΟΠΥΥ - Εμβόλια» (ιδιοκτήτης 27/10/2026) — ή η υποβολή του ΔΙΚΟΥ
+        # τους ταμείου όταν δεν είναι ΕΟΠΥΥ (Τ.Υ.Π.Ε.Τ., Ε.Δ.Ο.Ε.Α.Π. …, 07/12/2026)
         pv = await self._pharmacy_vacc(start, end)
         if pv:
-            row = next((b for b in by_fund if b["fund"] == EOPYY_VAC), None)
-            if row is None:
-                row = {"fund": EOPYY_VAC, "is_eopyy": True, "is_vaccine": True, "rx": 0, "retail": 0,
-                       "claim": 0, "patient": 0, "rebate": 0, "discount": 0, "receipt": 0}
-                by_fund.append(row)
             for v in pv:
+                row = next((b for b in by_fund if b["fund"] == v["group"]), None)
+                if row is None:
+                    row = {"fund": v["group"], "is_eopyy": v["is_eopyy"], "is_vaccine": v["is_eopyy"],
+                           "rx": 0, "retail": 0, "claim": 0, "patient": 0, "rebate": 0, "discount": 0,
+                           "receipt": 0}
+                    by_fund.append(row)
                 row["rx"] += 1
                 row["retail"] += v["retail"]
                 row["claim"] += v["claim"]
@@ -307,8 +328,8 @@ class ReimbursementRepository(BaseRepository):
             day_map[r["_id"]["day"]][label] += r["rx"]
             fund_tot[label] += r["rx"]
         for v in pv:
-            day_map[v["day"][8:]][EOPYY_VAC] += 1
-            fund_tot[EOPYY_VAC] += 1
+            day_map[v["day"][8:]][v["group"]] += 1
+            fund_tot[v["group"]] += 1
         top = [f for f, _ in sorted(fund_tot.items(), key=lambda x: -x[1])][:6]
         fd_rows = []
         spilled = False
@@ -412,7 +433,7 @@ class ReimbursementRepository(BaseRepository):
             e = perfund["Αμιγώς 100% (δεν υποβάλλονται)"][r["_id"]]
             e["rx"] += r["rx"]; e["retail"] += r["retail"]; e["patient"] += r["patient"]
         for v in await self._pharmacy_vacc(start, end):
-            e = perfund[EOPYY_VAC][v["day"]]
+            e = perfund[v["group"]][v["day"]]
             e["rx"] += 1; e["claim"] += v["claim"]; e["retail"] += v["retail"]; e["patient"] += v["patient"]
         funds_out = []
         for row in closing["by_fund"]:
@@ -1040,8 +1061,8 @@ class ReimbursementRepository(BaseRepository):
                 "barcode": bc, "external_id": bc, "exec_no": None,
                 "claim": v["claim"], "kyyap": 0, "retail": v["retail"], "patient": v["patient"],
                 "executed_at": v["executed_at"], "day": v["day"],
-                "fund": EOPYY_VAC, "group": EOPYY_VAC, "is_eopyy": True, "is_vaccine": True,
-                "is_pharmacy_vaccination": True, "vaccine_name": v.get("vaccine_name"),
+                "fund": v["group"], "group": v["group"], "is_eopyy": v["is_eopyy"], "is_vaccine": True,
+                "fund_name": v.get("fund_name"), "is_pharmacy_vaccination": True, "vaccine_name": v.get("vaccine_name"),
                 "is_100": False, "is_fyk": False, "is_etyap": False, "full_participation": False,
                 "needs_original": False, "needs_dose_check": False, "has_opinion": False, "has_desens": False,
                 "needs_check": False, "checked": bc in checked, "visual_checked": bc in vchecked})
@@ -1215,6 +1236,8 @@ class ReimbursementRepository(BaseRepository):
         """Σκανάρισμα συνταγής εμβολίου του φαρμακείου: ίδια ροή με τις συνταγές (λάθος μέρα/μήνας → ειδοποίηση)."""
         start, end = _month_bounds(period)
         at = vac.get("executed_at")
+        if at is not None and at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
         vday = at.strftime("%Y-%m-%d") if at else None
         if not at or not (start <= at < end) or (day and vday != day):
             return {"ok": True, "found": True, "wrong_day": True, "barcode": bc,
@@ -1224,9 +1247,11 @@ class ReimbursementRepository(BaseRepository):
             {"$addToSet": {"checked": bc}, "$set": {"updated_at": _now()}}, upsert=True)
         flags = {k: False for k in ("is_intangible", "is_full_participation", "needs_original", "is_fyk",
                                     "has_desensitization", "has_opinion", "is_etyap")}
+        grp, is_eo = self.vacc_group(vac.get("fund_code"), await self._fund_grouping())
         flags.update({"has_vaccine": True, "is_pharmacy_vaccination": True, "exec_count": 1,
                       "vaccine_name": vac.get("vaccine_name"),
-                      "is_eopyy": True, "fund": EOPYY_VAC, "fund_name": "ΕΟΠΥΥ"})
+                      "is_eopyy": is_eo, "fund": grp,
+                      "fund_name": vac.get("fund_name") or ("ΕΟΠΥΥ" if is_eo else grp)})
         return {"ok": True, "found": True, "barcode": bc, "n_executions": 1, "flags": flags}
 
     async def physical_reset(self, period: str, day: str | None = None) -> dict:
@@ -1340,9 +1365,8 @@ class ReimbursementRepository(BaseRepository):
         # εμβολιασμοί φαρμακείου (92…): μέσα στο «ΕΟΠΥΥ - Εμβόλια» (μία υποβολή) και στο «all»
         picked_vacc: list = []
         pv = await self._pharmacy_vacc(start, end)
-        if pv:
-            groups.add(EOPYY_VAC)
-        for v in pv if group in ("all", EOPYY_VAC) else []:
+        groups.update(v["group"] for v in pv)
+        for v in (v for v in pv if group in ("all", v["group"])):
             if day_ids and v["day"] == day_ids:
                 picked_vacc.append(v)
             d = per[v["day"]]

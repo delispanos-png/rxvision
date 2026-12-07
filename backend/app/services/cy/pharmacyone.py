@@ -34,7 +34,11 @@ VAULT_SOURCE = "pharmacyone"
 ITEMS_COLL = "cy_catalog_items"
 EXEC_PAGE = 100
 ITEMS_PAGE = 500
-RECENT_DAYS = 7          # οι εκτελέσεις αλλάζουν (Failed → Resent): ξαναδιαβάζουμε το πρόσφατο παράθυρο
+# Ο φαρμακοποιός μπορεί να ΑΛΛΑΞΕΙ ή να ΑΚΥΡΩΣΕΙ μια εκτέλεση ΓεΣΥ έως 10 ημέρες μετά (07/12/2026): η αλλαγή
+# κρατά το ΙΔΙΟ DispensingId και φέρνει ΟΛΗ την εκτέλεση με τη νέα ημερομηνία· η ακύρωση την εξαφανίζει.
+# Μετά τις 10 ημέρες «κλειδώνει». Γι' αυτό ξαναδιαβάζουμε 11 ημέρες (πριν: 7) και συμφωνούμε με την πηγή.
+LOCK_DAYS = 10
+RECENT_DAYS = LOCK_DAYS + 1
 ATHENS = ZoneInfo("Europe/Athens")   # οι ώρες του API είναι ώρα Αθήνας
 _ID_RX = re.compile(r"^[0-9a-f]{24}$")
 
@@ -174,12 +178,15 @@ async def sync_executions(tenant_id: str, *, full: bool = False,
         params["date_from"] = since.strftime("%Y-%m-%d")
     tot = {"fetched": 0, "imported": 0, "updated": 0, "duplicates": 0, "failed": 0, "no_xml": 0}
     errors: list[dict] = []
+    source_ids: set[str] = set()
     await _set_state(tenant_id, {"running_since": started})
     try:
         async for rows, _page in _pages(cid, "/executions", params, "executions", client=client):
             files = []
             for e in rows:
                 tot["fetched"] += 1
+                if e.get("dispensing_id") is not None:
+                    source_ids.add(str(e["dispensing_id"]))
                 x = e.get("xml")
                 if not x:
                     tot["no_xml"] += 1
@@ -191,7 +198,12 @@ async def sync_executions(tenant_id: str, *, full: bool = False,
                 for k in ("imported", "updated", "duplicates", "failed"):
                     tot[k] += r.get(k, 0)
                 errors += r.get("errors") or []
-        res = {"ok": True, **tot, "errors": errors[:10], "full": bool(full or not last)}
+        # Ακυρώσεις: μόνο μέσα στο «ανοιχτό» παράθυρο (μετά τις 10 ημέρες τίποτα δεν αλλάζει) και μόνο
+        # μετά από ΠΛΗΡΗ ανάγνωση της πηγής (εδώ: χωρίς εξαίρεση) — ποτέ με μισά δεδομένα.
+        from app.repositories.cy import CyDispensingRepository
+        recon = await CyDispensingRepository(tenant_id=tenant_id, include_cancelled=True).reconcile_with_source(
+            source_ids, since=started - timedelta(days=LOCK_DAYS))
+        res = {"ok": True, **tot, "errors": errors[:10], "full": bool(full or not last), "reconcile": recon}
         await _set_state(tenant_id, {"last_ok_at": started, "last_run_at": started, "last_result": res,
                                      "running_since": None})
         return res

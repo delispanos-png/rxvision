@@ -72,3 +72,35 @@ async def test_merges_with_executed_vaccines_into_one_submission(monkeypatch):
     d = await repo.daily_reconciliation("2026-10", group=EOPYY_VAC)
     assert d["totals"]["executions"] == 2 and d["totals"]["claim"] == 2600
     assert d["groups"].count(EOPYY_VAC) == 1
+
+
+async def test_non_eopyy_fund_goes_to_its_own_submission(monkeypatch):
+    """07/12/2026: εμβολιασμοί 92… ασφαλισμένων Τ.Υ.Π.Ε.Τ. / Ε.Δ.Ο.Ε.Α.Π. πήγαιναν στο «ΕΟΠΥΥ - Εμβόλια».
+    Το ταμείο έρχεται από την ΗΔΥΚΑ (patient.socialInsurance) — ίδια ομάδα με τις συνταγές του ταμείου."""
+    repo = await _repo(monkeypatch)
+    db = repo._db
+    await db.fund_groups.insert_one({"name": "ΕΟΠΥΥ", "codes": ["Ο.Α.Ε.Ε."]})
+    await db.vaccinations.insert_many([
+        {"tenant_id": "t1", "source": "INFLUENZA", "executed_at": AT, "barcode": "9210190000010",
+         "total_price": 1654, "insurance_part": 1654, "patient_part": 0, "fund_code": "Τ.Υ.Π.Ε.Τ."},
+        {"tenant_id": "t1", "source": "INFLUENZA", "executed_at": AT, "barcode": "9210190000011",
+         "total_price": 1654, "insurance_part": 1654, "patient_part": 0, "fund_code": "Ο.Α.Ε.Ε."}])
+    rep = await repo.closing_report("2026-10")
+    funds = {f["fund"]: f for f in rep["funds"]}
+    assert funds["Τ.Υ.Π.Ε.Τ."]["claim"] == 1654 and funds["Τ.Υ.Π.Ε.Τ."]["is_eopyy"] is False
+    assert funds[EOPYY_VAC]["rx"] == 2 and funds[EOPYY_VAC]["claim"] == 600 + 1654   # χωρίς ταμείο + ΕΟΠΥΥ
+    d = await repo.daily_reconciliation("2026-10", group="Τ.Υ.Π.Ε.Τ.")
+    assert "Τ.Υ.Π.Ε.Τ." in d["groups"] and d["totals"]["claim"] == 1654
+    scan = await repo.physical_scan("2026-10", "9210190000010")
+    assert scan["flags"]["fund"] == "Τ.Υ.Π.Ε.Τ." and scan["flags"]["is_eopyy"] is False
+
+
+def test_influenza_map_keeps_fund_not_member_number():
+    from app.services.ingestion.influenza import _map
+    rec = {"id": 1, "barcode": "9261105964917", "status": {"id": 6, "name": "ΕΚΤΕΛΕΣΜΕΝΗ"},
+           "executionDate": "2026-11-05T10:23:04", "patient": {"amka": "", "socialInsurance": {
+               "id": 37, "ama": "123", "socInsShortName": "Τ.Υ.Π.Ε.Τ.",
+               "socInsName": "Ταμείο Υγείας Προσωπικού Εθνικής Τράπεζας"}}}
+    m = _map(rec, "t1", "pepper", AT)
+    assert m["fund_code"] == "Τ.Υ.Π.Ε.Τ." and m["fund_hdika_id"] == 37
+    assert "123" not in str(m)

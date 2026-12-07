@@ -461,3 +461,20 @@ discount_cents, vat_pct, kind, line_total_cents}], source, api_key_id, received_
 Όλα τα indexes δημιουργούνται idempotent στο app startup (`core/db.py:ensure_indexes()`),
 ώστε deployment = αυτόματο index sync. Sharding key (Phase 2): `tenant_id` (hashed) στα
 μεγάλα collections (`prescription_executions`, `prescription_items`).
+
+### `vaccinations` — ταμείο ασφαλισμένου (07/12/2026)
+Νέα πεδία από το Μητρώο Εμβολιασμών ΗΔΥΚΑ (`patient.socialInsurance`): `fund_code` (σύντομο όνομα,
+ΙΔΙΟ με το `insurance_funds.code` των συνταγών, π.χ. «Τ.Υ.Π.Ε.Τ.»), `fund_name`, `fund_hdika_id`. Το ΑΜΑ
+δεν αποθηκεύεται. Η υποβολή όπου πάει ένας εμβολιασμός «92…» αποφασίζεται σε ΕΝΑ σημείο:
+`ReimbursementRepository.vacc_group` — ταμείο ομάδας ΕΟΠΥΥ → «ΕΟΠΥΥ - Εμβόλια», άλλο ταμείο → η δική
+του ομάδα, χωρίς ταμείο → ΕΟΠΥΥ (εγγραφές πριν τον επόμενο συγχρονισμό, κάθε 6 ώρες).
+
+### `cy_dispensings` — ακυρωμένες εκτελέσεις ΓεΣΥ (07/12/2026)
+Η πύλη ΓεΣΥ επιτρέπει αλλαγή/ακύρωση εκτέλεσης έως 10 ημέρες μετά. Αλλαγή = ΙΔΙΟ `dispensing_id`, όλη η
+εκτέλεση με νέα ημερομηνία (→ `save` ενημερώνει, `versions`/`history`). Ακύρωση = η εκτέλεση λείπει από την
+πηγή (το PharmacyOne δίνει μόνο `Sent`). Νέα πεδία: `cancelled` (bool), `cancelled_at`, `cancel_reason`
+(`missing_from_source`), `restored_at`. Ο `CyDispensingRepository` εξαιρεί ΑΥΤΟΜΑΤΑ τις ακυρωμένες σε κάθε
+ανάγνωση/aggregation (`ACTIVE`)· `include_cancelled=True` μόνο για τον συγχρονισμό. Η συμφωνία
+(`reconcile_with_source`) τρέχει μετά από κάθε επιτυχή συγχρονισμό, για τις τελευταίες `LOCK_DAYS=10`
+ημέρες (ανάγνωση `RECENT_DAYS=11`), με φρένο: >30% και >20 λείπουν → καμία αλλαγή.
+
