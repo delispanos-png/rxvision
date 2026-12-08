@@ -14,7 +14,7 @@ const TABS: { href: string; el: string; en: string; module?: string }[] = [
   { href: "/vaccinations", el: "Επισκόπηση", en: "Overview" },
   { href: "/vaccinations/targets", el: "Λίστα στόχων", en: "Worklist" },
   { href: "/vaccinations/recall", el: "Επανάκληση", en: "Recall" },
-  { href: "/vaccinations/programs", el: "Περιοδικοί εμβολιασμοί", en: "Periodic vaccinations",
+  { href: "/vaccinations/programs", el: "Παρακολούθηση εμβολιασμών", en: "Vaccination tracking",
     module: "vaccination_programs" },
   { href: "/vaccinations/registry", el: "Μητρώο", en: "Registry" },
   { href: "/vaccinations/settings", el: "Ρυθμίσεις", en: "Settings" },

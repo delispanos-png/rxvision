@@ -68,6 +68,9 @@ ssh "${SSHO[@]}" root@$PIP 'mkdir -p /etc/docker && cat > /etc/docker/daemon.jso
 }
 JSON
 printf "0 4 * * * root find /var/lib/docker/containers -name '"'"'*-json.log'"'"' -size +50M -exec truncate -s 0 {} \\; >/dev/null 2>&1\n" > /etc/cron.d/rxvision-log-trim
+mkdir -p /etc/systemd/journald.conf.d
+printf "[Journal]\nSystemMaxUse=300M\nMaxRetentionSec=30day\n" > /etc/systemd/journald.conf.d/rxvision.conf
+systemctl restart systemd-journald
 systemctl restart docker' 2>/dev/null
 
 # 5) sync code + .env (Vault→10.0.0.2, NODE_NAME=this node) + app compose

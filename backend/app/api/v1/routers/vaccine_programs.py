@@ -45,7 +45,7 @@ async def _notify_cy(ctx: TenantContext, body, program: dict, data: dict) -> dic
         from app.workers.comms import dispatch_campaign
         dispatch_campaign.delay(res["campaign_id"])
     return {"recipients": res["recipients"], "sent": res["recipients"], "failed": 0, "queued": True}
-# ΔΥΟ πληρωμένα κυκλώματα στον ΙΔΙΟ μηχανισμό: «Περιοδικά εμβόλια» και «Θεραπείες με Επανάληψη».
+# ΔΥΟ πληρωμένα κυκλώματα στον ΙΔΙΟ μηχανισμό: «Παρακολούθηση Εμβολιασμών» και «Θεραπείες με Επανάληψη».
 # Αρκεί ΕΝΑ για να ανοίξει η διαδρομή· το ΣΩΣΤΟ για κάθε πρόγραμμα το ελέγχει το `_guard_module`.
 # Πριν (έως 18/11/2026): μόνο τα εμβόλια → όποιος αγόραζε μόνο τις θεραπείες έπαιρνε 403 παντού.
 _MODULE = ["vaccination_programs", "therapy_programs"]
@@ -76,7 +76,7 @@ def _guard_module(ctx: TenantContext, body: "ProgramIn") -> None:
             and ctx.modules.get("vaccination_programs") not in ("enabled", "trial")):
         raise HTTPException(status.HTTP_402_PAYMENT_REQUIRED,
                             detail={"error": "vaccination_programs_required",
-                                    "message": "Τα περιοδικά εμβόλια είναι ξεχωριστή δυνατότητα."})
+                                    "message": "Η Παρακολούθηση Εμβολιασμών είναι ξεχωριστή δυνατότητα."})
 
 
 class ProgramIn(BaseModel):

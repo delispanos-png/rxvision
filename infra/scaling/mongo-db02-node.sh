@@ -34,12 +34,26 @@
 # ── The DB02 mongod container (run ON 10.0.0.8) ─────────────────────────────────
 set -euo pipefail
 
+# Logs (08/12/2026): χωρίς όριο το json log του container έφτασε 14 GB σε 3 μήνες (95% ήταν
+# «Connection accepted/ended» από τους app servers). Τώρα:
+#  · --log-opt 20m × 5 = όριο 100 MB ανά container (ίδια πολιτική με /etc/docker/daemon.json)
+#  · --quiet κόβει μόνο τον θόρυβο συνδέσεων· σφάλματα, προειδοποιήσεις, slow queries μένουν
+#    → τα 100 MB καλύπτουν εβδομάδες, αρκετά για διάγνωση.
+# Ίδια πολιτική με τους app nodes (provision-app-node.sh 4b): daemon.json + νυχτερινό trim + journald.
+mkdir -p /etc/docker /etc/systemd/journald.conf.d
+printf '{\n  "log-driver": "json-file",\n  "log-opts": { "max-size": "20m", "max-file": "3" }\n}\n' > /etc/docker/daemon.json
+printf "0 4 * * * root find /var/lib/docker/containers -name '*-json.log' -size +50M -exec truncate -s 0 {} \\; >/dev/null 2>&1\n" > /etc/cron.d/rxvision-log-trim
+printf "[Journal]\nSystemMaxUse=300M\nMaxRetentionSec=30day\n" > /etc/systemd/journald.conf.d/rxvision.conf
+systemctl restart systemd-journald
+# Σε recreate: docker stop -t 60 (η mongod θέλει >10 δ. για καθαρό κλείσιμο).
+
 docker run -d --name rxvision-mongo --restart unless-stopped \
+  --log-driver json-file --log-opt max-size=20m --log-opt max-file=5 \
   -p 10.0.0.8:27017:27017 \
   -v rxvision_db02_data:/data/db \
   -v rxvision_db02_keyfile:/etc/mongo-keyfile \
   mongo:7 \
-  --replSet rs0 --bind_ip_all --keyFile /etc/mongo-keyfile/keyfile --auth
+  --replSet rs0 --bind_ip_all --keyFile /etc/mongo-keyfile/keyfile --auth --quiet
 # Dedicated DB node → WiredTiger cache left at default (~50%×(RAM-1GB)); on this 4GB
 # VM now ~3.28GB on the 8GB node (equal standby to DB01).
 

@@ -705,8 +705,8 @@ export const HELP: Record<string, Help> = {
     manual: "💉 Κύκλωμα Εμβολιασμών",
   },
   "/vaccinations/programs": {
-    title: "Προγράμματα εμβολιασμού",
-    title_en: "Vaccination programmes",
+    title: "Παρακολούθηση Εμβολιασμών",
+    title_en: "Vaccination tracking",
     intro: "Ορίζεις πρόγραμμα και το σύστημα βρίσκει μόνο του ποιοι το δικαιούνται.",
     intro_en: "You define a programme and the system finds who is eligible by itself.",
     logic: "Δεν φτιάχνεις λίστα — φτιάχνεις ΚΑΝΟΝΑ. Λες ποιο εμβόλιο, σε ποιες ηλικίες, πόσες δόσεις και κάθε πότε· το σύστημα διασταυρώνει τους ασθενείς σου και βγάζει τους εκκρεμείς, ξανά και ξανά, χωρίς να το ξαναγγίξεις. Η μέτρηση γίνεται από την ΤΕΛΕΥΤΑΙΑ δόση κάθε ανθρώπου, όχι από την πρώτη. Επιτρέπονται μόνο εμβόλια (ομάδες J07).",
@@ -715,7 +715,7 @@ export const HELP: Record<string, Help> = {
     how_en: ["Press new programme and name it.", "Choose an ATC group or specific products.", "Set ages, doses, interval and whether it repeats.", "Save — the pending list generates itself.", "From “Notify” you message those still pending.", ],
     tips: ["Για επαναλαμβανόμενες θεραπείες που ΔΕΝ είναι εμβόλια (Prolia, Ajovy), χρησιμοποίησε τις «Θεραπείες με Επανάληψη» — ίδιος μηχανισμός, σωστή ορολογία.", ],
     tips_en: ["For repeat therapies that are NOT vaccines (Prolia, Ajovy), use “Repeat Therapies” — same engine, correct wording.", ],
-    manual: "💉 Κύκλωμα Εμβολιασμών",
+    manual: "💉 Παρακολούθηση Εμβολιασμών",
   },
   "/vaccinations/registry": {
     title: "Μητρώο εμβολιασμών",

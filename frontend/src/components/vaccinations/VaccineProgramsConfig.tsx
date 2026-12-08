@@ -97,7 +97,7 @@ export function VaccineProgramsConfig({ kind = "vaccine" }: { kind?: "vaccine" |
       <div className="mb-3 flex items-start justify-between gap-3">
         <div>
           <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-200">{isTherapy ? t("Θεραπείες με επανάληψη — παράμετροι", "Repeat therapies — parameters")
-                       : t("Περιοδικοί εμβολιασμοί — παράμετροι", "Periodic vaccinations — parameters")}</h3>
+                       : t("Παρακολούθηση εμβολιασμών — παράμετροι", "Vaccination tracking — parameters")}</h3>
           <p className="mt-0.5 text-xs text-slate-400">
             {isTherapy
               ? t("Ποιες θεραπείες παρακολουθεί το φαρμακείο και κάθε πότε επαναλαμβάνονται.",

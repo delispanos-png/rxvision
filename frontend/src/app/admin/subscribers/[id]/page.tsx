@@ -44,7 +44,7 @@ const MODULE_LABELS: [string, string][] = [
   ["daily_coach", "🧭 Ο Σύμβουλός σου (καθημερινή αξιολόγηση)"],
   ["nutrition", "🥗 Διατροφή (AI πλάνο ανά ασθενή)"],
   ["marketing", "🎯 Στοχευμένη Προώθηση"],
-  ["vaccination_programs", "💉 Περιοδικός Εμβολιασμός (ζωστήρας/τέτανος/πνευμονιόκοκκος)"],
+  ["vaccination_programs", "💉 Παρακολούθηση Εμβολιασμών (ζωστήρας/τέτανος/πνευμονιόκοκκος)"],
   ["therapy_programs", "🔁 Θεραπείες με Επανάληψη (Prolia/Ajovy/Stelara)"],
   ["advance_dispensing", "🤝 Προχορηγήσεις (δανεικά σκευάσματα)"],
   ["family_groups", "👨‍👩‍👧 Οικογένειες"],
