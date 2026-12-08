@@ -1080,13 +1080,15 @@ class PatientIntelligenceRepository(BaseRepository):
         top_meds = [{"name": r["_id"], "count": r["n"]} for r in meds if r["_id"]]
 
         # NEW today = patient whose first-EVER execution we hold falls today (never executed before)
-        new_rows = await db["prescription_executions"].aggregate([
-            {"$match": {"tenant_id": self.tenant_id}},
-            {"$group": {"_id": "$patient_ref", "first": {"$min": "$executed_at"}}},
-            {"$match": {"first": {"$gte": tstart, "$lt": tend}}},
-            {"$count": "n"},
-        ]).to_list(1)
-        new_today = new_rows[0]["n"] if new_rows else 0
+        # Ίδιο αποτέλεσμα, χωρίς group όλου του ιστορικού (08/12/2026: 288 φορές/ημέρα, έως 2″):
+        # οι πελάτες ΣΗΜΕΡΑ (λίγοι) μείον όσοι έχουν εκτέλεση ΠΡΙΝ από σήμερα (index patient_ref+executed_at).
+        today_refs = [r for r in await db["prescription_executions"].distinct(
+            "patient_ref", {"tenant_id": self.tenant_id,
+                            "executed_at": {"$gte": tstart, "$lt": tend}}) if r]
+        seen_before = set(await db["prescription_executions"].distinct(
+            "patient_ref", {"tenant_id": self.tenant_id, "patient_ref": {"$in": today_refs},
+                            "executed_at": {"$lt": tstart}})) if today_refs else set()
+        new_today = len(set(today_refs) - seen_before)
 
         d30 = await db["prescription_executions"].aggregate([
             {"$match": {"tenant_id": self.tenant_id, "executed_at": {"$gte": tstart - timedelta(days=30), "$lt": tstart}}},

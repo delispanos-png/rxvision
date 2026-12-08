@@ -196,6 +196,16 @@ INDEXES: list[tuple[str, list[tuple[str, int]], dict]] = [
     ("announcement_requests", [("status", 1), ("created_at", -1)], {}),
     ("profitability_snapshots", [("tenant_id", 1), ("period", 1), ("dimension", 1)], {}),
     ("sync_jobs", [("tenant_id", 1), ("source", 1), ("started_at", -1)], {}),
+    # 08/12/2026 — από τα slow queries της παραγωγής (τεχνικός έλεγχος ταχύτητας):
+    #  · ο φύλακας «κολλημένων» συγχρονισμών έκανε πλήρη σάρωση sync_jobs 292 φορές/ημέρα
+    ("sync_jobs", [("status", 1), ("updated_at", 1)], {}),
+    #  · η διαθεσιμότητα Profarm ενημερώνει ανά profarm_pid → 41.565 έγγραφα/ενημέρωση, 1.120/ημέρα
+    ("pharmacy_products", [("tenant_id", 1), ("profarm_pid", 1)],
+     {"partialFilterExpression": {"profarm_pid": {"$type": "string"}}}),
+    #  · «νέοι πελάτες σήμερα»: ύπαρξη προηγούμενης εκτέλεσης ανά πελάτη
+    ("prescription_executions", [("tenant_id", 1), ("patient_ref", 1), ("executed_at", -1)], {}),
+    #  · self-heal «άυλη»: εκτελέσεις χωρίς details.intangible (ερώτημα `None` → χρησιμοποιεί index)
+    ("prescription_executions", [("tenant_id", 1), ("details.intangible", 1), ("executed_at", -1)], {}),
     ("audit_logs", [("tenant_id", 1), ("at", -1)], {}),
     # Lead Engine (platform-level). Το `leads` ταξινομείται σχεδόν πάντα με σκορ μέσα σε καρτέλα.
     ("leads", [("stage", 1), ("status", 1), ("score.value", -1)], {}),

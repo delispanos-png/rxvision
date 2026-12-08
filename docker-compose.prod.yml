@@ -4,6 +4,11 @@ services:
   mongo:
     image: mongo:7
     restart: unless-stopped
+    # 08/12/2026: με το προεπιλεγμένο 1024 η MongoDB ξέμενε από ανοιχτά αρχεία (συνδέσεις + αρχεία
+    # δεδομένων) → «Too many open files» → WT_PANIC → κατάρρευση (52 φορές στον DB01). Σύσταση MongoDB: 64000.
+    ulimits:
+      nofile: {soft: 64000, hard: 64000}
+    stop_grace_period: 60s
     # HA: this node is the rs0 SECONDARY (data replica of DB01 primary). Published on the PRIVATE
     # IP so the primary/arbiter reach it over the private net. Shares DB01's keyfile.
     ports:

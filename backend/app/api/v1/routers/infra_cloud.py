@@ -461,3 +461,44 @@ async def infra(ctx: PlatformContext = Depends(get_platform_admin)):
 
     return {"servers": servers, "load_balancers": lbs, "networks": nets, "storage": storage,
             "hetzner_ok": hetzner_ok, "fetched_at": datetime.now(tz=timezone.utc).isoformat()}
+
+
+# ── Αυτοδιόρθωση (08/12/2026) — βλ. services/self_heal.py ──────────────────────────────────────
+@router.get("/self-heal")
+async def self_heal_overview(ctx: PlatformContext = Depends(get_platform_admin)):
+    """Τι είδε και τι έκανε ο μηχανισμός: κατάσταση βάσης, γεγονότα, αυτόματα ευρετήρια, αργά σχήματα."""
+    from app.services import self_heal as sh
+    db = shared_db()
+    last = await db[sh.STATE].find_one({"_id": "last_run"}) or {}
+    events = [{**e, "_id": str(e["_id"])} async for e in db[sh.EVENTS].find().sort("at", -1).limit(150)]
+    indexes = [ix async for ix in db[sh.AUTO_IDX].find().sort("created_at", -1).limit(100)]
+    day = datetime.now(tz=timezone.utc).strftime("%Y-%m-%d")
+    slow = [s async for s in db[sh.STATS].find({"day": day}, {"_id": 0}).sort("ms", -1).limit(25)]
+    for s in slow:
+        s["candidate"] = sh.is_candidate(s)
+    return {"last_run": last.get("at"), "result": last.get("result") or {}, "events": events,
+            "indexes": indexes, "slow": slow,
+            "rules": {"slowms": sh.SLOWMS, "conn_warn": sh.CONN_WARN, "disk_prune_pct": sh.DISK_PRUNE_PCT,
+                      "idx_min_runs": sh.IDX_MIN_RUNS, "idx_min_ms": sh.IDX_MIN_MS,
+                      "idx_per_day": sh.IDX_PER_DAY, "idx_per_coll_per_day": sh.IDX_PER_COLL_PER_DAY}}
+
+
+@router.delete("/self-heal/indexes/{index_id}")
+async def self_heal_drop_index(index_id: str, ctx: PlatformContext = Depends(get_platform_admin)):
+    """Αφαίρεση ΜΟΝΟ ευρετηρίου που έφτιαξε ο μηχανισμός (όνομα auto_*) — ποτέ των δηλωμένων."""
+    from app.services import self_heal as sh
+    db = shared_db()
+    ix = await db[sh.AUTO_IDX].find_one({"_id": index_id})
+    if not ix or not str(ix.get("name", "")).startswith("auto_"):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not_auto_index")
+    try:
+        await db[ix["coll"]].drop_index(ix["name"])
+    except Exception as exc:  # noqa: BLE001 — ήδη αφαιρεμένο → συνεχίζουμε να το σημειώσουμε
+        if "not found" not in str(exc).lower():
+            raise HTTPException(status.HTTP_409_CONFLICT, str(exc)[:200]) from exc
+    now = datetime.now(tz=timezone.utc)
+    await db[sh.AUTO_IDX].update_one({"_id": index_id}, {"$set": {"status": "removed", "removed_at": now,
+                                                                  "removed_by": getattr(ctx, "email", None)}})
+    await sh.record(db, "auto_index_removed", "info", f"Αφαιρέθηκε το ευρετήριο {index_id}",
+                    f"από {getattr(ctx, 'email', None) or 'διαχειριστή'}", action="drop_index")
+    return {"ok": True}

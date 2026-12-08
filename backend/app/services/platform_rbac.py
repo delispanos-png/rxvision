@@ -478,6 +478,8 @@ _CLOUD: dict[tuple[str, str], str] = {
     ("GET", "/serving"): "cloud:read",
     ("GET", "/ops"): "cloud:read",
     ("POST", "/ops"): "cloud:ops",
+    ("GET", "/self-heal"): "cloud:read",
+    ("DELETE", "/self-heal/indexes/{index_id}"): "cloud:ops",
 }
 
 _FUND_GROUPS: dict[tuple[str, str], str] = {

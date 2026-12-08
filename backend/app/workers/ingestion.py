@@ -978,7 +978,7 @@ def heal_missing_cda(limit_per_tenant: int = 25) -> dict:
             for tid in tenants:
                 seen, barcodes = set(), []
                 async for e in db["prescription_executions"].find(
-                        {"tenant_id": tid, "details.intangible": {"$exists": False}},
+                        {"tenant_id": tid, "details.intangible": None},  # = λείπει (γράφεται πάντα bool)· χρησιμοποιεί index
                         {"external_id": 1}).sort("executed_at", -1).limit(limit_per_tenant * 4):
                     bc = str(e["external_id"]).split(":")[0]
                     if bc not in seen:

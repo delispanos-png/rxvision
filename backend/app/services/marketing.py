@@ -45,14 +45,31 @@ def _now() -> datetime:
 
 _TB_CACHE: dict[str, tuple[float, dict]] = {}
 _TB_TTL = 300.0   # 5′: αρκετό για πλοήγηση Segments ↔ Προώθηση ↔ καμπάνια· ο συγχρονισμός είναι ανά 15′+
+_TB_SHARED_TTL = 900   # 15′ στο Redis — ο συγχρονισμός ΗΔΥΚΑ είναι ανά 15′+
 
 
 async def therapy_breakdown(tenant_id: str) -> dict[str, dict]:
+    """Δύο επίπεδα αποθήκευσης (08/12/2026): μνήμη διεργασίας 5′ + ΚΟΙΝΟ Redis 15′.
+
+    Η μνήμη ανά διεργασία μόνη της δεν έφτανε: 3 servers × N διεργασίες, ο LB μοιράζει τα αιτήματα →
+    σχεδόν πάντα αστοχία. Μετρημένο στην παραγωγή: 69 πλήρεις υπολογισμοί σε μία μέρα, 14″ μέσος
+    όρος, έως 50″ (σάρωση 431 χιλ. ειδών + $lookup). Τώρα ο υπολογισμός γίνεται μία φορά ανά 15′ για
+    όλους. Redis κάτω → υπολογισμός όπως πριν (fail open)."""
     import time
+
+    from app.core import shared_cache
     hit = _TB_CACHE.get(tenant_id)
     if hit and time.monotonic() - hit[0] < _TB_TTL:
         return hit[1]
-    res = await _therapy_breakdown(tenant_id)
+    k = shared_cache.key(tenant_id, "therapy_breakdown", 1)
+    raw = await shared_cache.get(k)
+    if raw is None:
+        res = await _therapy_breakdown(tenant_id)
+        await shared_cache.put(k, {c: {"patients": sorted(map(str, v["patients"])), "value": v["value"]}
+                                   for c, v in res.items()}, _TB_SHARED_TTL)
+    else:
+        res = {c: {"patients": set(v.get("patients") or []), "value": int(v.get("value") or 0)}
+               for c, v in raw.items()}
     _TB_CACHE[tenant_id] = (time.monotonic(), res)
     return res
 

@@ -84,6 +84,7 @@ const GROUPS: { label: string; icon: typeof LayoutGrid; items: { label: string; 
       { label: "Ομάδες & δικαιώματα", icon: ShieldCheck, href: "/admin/groups", section: "staff:read" },
       { label: "Ομάδες ταμείων", icon: Layers, href: "/admin/fund-groups", section: "fund_groups:read" },
       { label: "Υποδομή / Cloud", icon: Cloud, href: "/admin/cloud", section: "cloud:read" },
+      { label: "Αυτοδιόρθωση", icon: Activity, href: "/admin/self-heal", section: "cloud:read" },
       { label: "Ρυθμίσεις SMTP", icon: Server, href: "/admin/smtp", section: "system:read" },
       { label: "Ενσωματώσεις", icon: BarChart3, href: "/admin/integrations", section: "integrations:read" },
       { label: "Πύλη Πελατών", icon: Smartphone, href: "/admin/portal", section: "system:read" },

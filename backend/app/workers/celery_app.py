@@ -24,6 +24,7 @@ celery_app = Celery(
         "app.workers.connect",
         "app.workers.integrity",
         "app.workers.intelligence_warm",
+        "app.workers.self_heal",
     ],
 )
 
@@ -502,6 +503,12 @@ celery_app.conf.beat_schedule = {
         "schedule": crontab(hour=1, minute=40),
     },
     # Ops watchdog — email admins on backup-fail / stale-backup / node-down (launch safety net)
+    # Αυτοδιόρθωση (08/12/2026): επανεκκινήσεις βάσης, όριο συνδέσεων, αργά ερωτήματα → ευρετήρια,
+    # γεμάτος δίσκος → prune. Ό,τι δεν είναι ασφαλές → SMS/email (services/self_heal.py).
+    "self-heal": {
+        "task": "app.workers.self_heal.run",
+        "schedule": crontab(minute="*/5"),
+    },
     "ops-health-check": {
         "task": "app.workers.ops_health.check",
         "schedule": crontab(minute="*/30"),
