@@ -38,6 +38,9 @@ type Item = {
   supplier?: string | null; location?: string | null; batch?: string | null; expiry?: string | null;
   active?: boolean; for_sale?: boolean; image_id?: string | null; photo_url?: string | null;
   origin?: string | null; catalog_locked?: boolean;
+  // SoftOne ERP του φαρμακείου: όνομα/τιμές/ΦΠΑ/απόθεμα/ενεργό έρχονται ΜΟΝΟ από εκεί (κλειδωμένα εδώ)
+  erp_mtrl?: number | null; erp_unit?: string | null;
+  erp_stock?: { stock: number; reserved: number; available: number } | null;
   updated_at?: string | null;   // πότε ενημερώθηκε το είδος (οποιαδήποτε πηγή / προμηθευτής)   // από τον έτοιμο κατάλογο RxVision / κλειδωμένο (έληξε)
   barcodes?: string[]; variants?: Variant[];
   cat1_id?: string | null; cat2_id?: string | null; cat3_id?: string | null;
@@ -52,7 +55,9 @@ type Item = {
 type Variant = { color?: string | null; size?: string | null; barcode?: string | null; stock_qty?: number };
 type Summary = { skus: number; active: number; for_sale: number; units: number; value_cents: number; low: number; expiring: number };
 // my_suppliers: μόνο Κύπρος — οι φαρμακαποθήκες του φαρμακείου (null = δεν έχουν οριστεί → δεν δείχνουμε τιμές άλλων)
-type WH = { items: Item[]; total: number; summary: Summary; suppliers?: string[]; my_suppliers?: string[] | null };
+type ErpStatus = { enabled: boolean; company_name?: string | null; branch_name?: string | null; whouse_name?: string | null;
+  last_ok_at?: string | null; last_run_at?: string | null; ok?: boolean | null; error?: string | null };
+type WH = { items: Item[]; total: number; summary: Summary; suppliers?: string[]; my_suppliers?: string[] | null; erp?: ErpStatus | null };
 type Move = { kind: string; qty: number; reason?: string | null; batch?: string | null; expiry?: string | null; new_stock?: number; at: string; by?: string | null };
 
 const typeElMap = (t: (a: string, b: string) => string): Record<string, string> => ({ rx_medicine: t("Συνταγογρ.", "Rx"), otc_medicine: t("ΜΗ.ΣΥ.ΦΑ.", "OTC"), parapharmacy: t("Παραφάρμακο", "Parapharmacy") });
@@ -156,6 +161,7 @@ export default function WarehousePage() {
   async function toggle(bc: string, patch: { for_sale?: boolean; active?: boolean }) {
     const r = await api<{ ok: boolean; need_category?: boolean; error?: string; message?: string }>("/catalog/warehouse/flags", { method: "POST", body: JSON.stringify({ barcode: bc, ...patch }) }).catch(() => ({ ok: false, need_category: false } as { ok: boolean; need_category?: boolean; error?: string; message?: string }));
     if (!r.ok && r.error === "catalog_locked") { await appAlert(r.message || t("Κλειδωμένο είδος έτοιμου καταλόγου.", "Locked ready-catalog item.")); return; }
+    if (!r.ok && r.error === "erp_managed") { await appAlert(t("Το είδος έρχεται από το SoftOne: ενεργό/ανενεργό ορίζεται εκεί.", "This item comes from SoftOne: active/inactive is set there.")); return; }
     if (!r.ok && r.need_category) { await appAlert(t("Όρισε πρώτα Κατηγορία 1 (Επεξεργασία είδους) για να το βάλεις προς πώληση.", "Set Category 1 first (Edit item) to put it on sale.")); return; }
     list.refetch();
   }
@@ -185,7 +191,9 @@ export default function WarehousePage() {
           <div className="font-mono text-[10px] text-slate-400">{r.barcode}{r.category ? ` · ${r.category}` : ""} · {TYPE_EL[r.type] ?? r.type}
             {(r.barcodes?.length ?? 0) > 0 && <span className="ml-1 rounded bg-slate-100 px-1 text-slate-500 dark:bg-slate-800">+{r.barcodes!.length} bc</span>}
             {(r.variants?.length ?? 0) > 0 && <span className="ml-1 rounded bg-violet-100 px-1 text-violet-600 dark:bg-violet-950/40">{r.variants!.length} {t("εκδοχές", "variants")}</span>}
-            {r.catalog_locked
+            {r.erp_mtrl != null
+              ? <span className="ml-1 rounded bg-indigo-100 px-1 font-sans font-semibold text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300" title={t("Έρχεται από το SoftOne σου: όνομα, τιμές, ΦΠΑ και απόθεμα αλλάζουν εκεί.", "Comes from your SoftOne: name, prices, VAT and stock are changed there.")}>SoftOne</span>
+              : r.catalog_locked
               ? <span className="ml-1 rounded bg-slate-200 px-1 font-sans font-semibold text-slate-600 dark:bg-slate-700 dark:text-slate-300" title={t("Ανήκει στον Έτοιμο κατάλογο, που έληξε. Ενεργοποίησε ξανά το πρόσθετο για να το χρησιμοποιήσεις.", "Belongs to the expired ready catalog. Re-activate the add-on to use it.")}>🔒 {t("Κλειδωμένο", "Locked")}</span>
               : r.origin === "rxvision" ? <span className="ml-1 rounded bg-sky-100 px-1 font-sans text-sky-700 dark:bg-sky-950/40 dark:text-sky-300" title={t("Από τον Έτοιμο κατάλογο RxVision", "From the RxVision ready catalog")}>RxVision</span>
               : r.origin === "pharmacyone" && <span className="ml-1 rounded bg-sky-100 px-1 font-sans text-sky-700 dark:bg-sky-950/40 dark:text-sky-300" title={t("Από τον κατάλογο της αγοράς της Κύπρου (PharmacyOne)", "From the Cyprus market catalogue (PharmacyOne)")}>PharmacyOne</span>}
@@ -234,7 +242,7 @@ export default function WarehousePage() {
     ) },
     { key: "act", header: "", render: (r) => (
       <div className="flex items-center gap-0.5">
-        <button onClick={() => setMove(r)} title={t("Κίνηση αποθέματος (εισαγωγή/εξαγωγή)", "Stock movement (in/out)")} className="grid h-7 w-7 place-items-center rounded-lg text-brand-600 hover:bg-brand-50 dark:hover:bg-slate-800"><ArrowUpDown className="h-4 w-4" /></button>
+        <button onClick={() => r.erp_mtrl != null ? appAlert(t("Το απόθεμα αυτού του είδους έρχεται από το SoftOne. Κάνε την κίνηση εκεί και θα φανεί εδώ μέσα σε λίγα λεπτά.", "This item's stock comes from SoftOne. Record the movement there and it will show here within minutes.")) : setMove(r)} title={t("Κίνηση αποθέματος (εισαγωγή/εξαγωγή)", "Stock movement (in/out)")} className="grid h-7 w-7 place-items-center rounded-lg text-brand-600 hover:bg-brand-50 dark:hover:bg-slate-800"><ArrowUpDown className="h-4 w-4" /></button>
         <button onClick={() => setHist(r)} title={t("Ιστορικό κινήσεων", "Movement history")} className="grid h-7 w-7 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"><History className="h-4 w-4" /></button>
         <button onClick={() => setEdit(r)} title={t("Επεξεργασία", "Edit")} className="grid h-7 w-7 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"><Pencil className="h-4 w-4" /></button>
       </div>
@@ -267,6 +275,21 @@ export default function WarehousePage() {
       </div>
 
       {!isCy && <SupplierPhotoCard />}
+
+      {list.data?.erp && (() => {
+        const e = list.data.erp!;
+        const bad = e.ok === false;
+        return (
+          <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border px-3 py-2 text-sm ${bad ? "border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-200" : "border-indigo-200 bg-indigo-50 text-indigo-900 dark:border-indigo-900/50 dark:bg-indigo-950/30 dark:text-indigo-100"}`}>
+            <b>{t("Συνδεδεμένο με SoftOne", "Connected to SoftOne")}</b>
+            <span className="text-xs">{[e.company_name, e.branch_name, e.whouse_name].filter(Boolean).join(" · ")}</span>
+            <span className="text-xs">{e.last_ok_at ? `${t("Τελευταία ενημέρωση", "Last update")}: ${dmyhm(e.last_ok_at)}` : t("Η πρώτη λήψη είναι σε εξέλιξη…", "First download in progress…")}</span>
+            {!e.enabled && <span className="text-xs font-semibold">{t("· σε παύση", "· paused")}</span>}
+            {bad && <span className="text-xs font-semibold">{t("· η τελευταία προσπάθεια απέτυχε — ξαναδοκιμάζει μόνο του", "· last attempt failed — retrying automatically")}</span>}
+            <span className="w-full text-[11px] opacity-80">{t("Όνομα, τιμές, ΦΠΑ και απόθεμα των ειδών με την ένδειξη SoftOne αλλάζουν στο SoftOne. Εδώ συμπληρώνεις φωτογραφίες, περιγραφές, κατηγορίες και e-shop.", "Name, prices, VAT and stock of items marked SoftOne are changed in SoftOne. Here you add photos, descriptions, categories and e-shop.")}</span>
+          </div>
+        );
+      })()}
 
       {focus && (() => {
         const label: Record<string, string> = {
@@ -529,6 +552,7 @@ function EditModal({ item, t, onClose, onDone }: { item: Item; t: (a: string, b:
   const [imgZoom, setImgZoom] = useState(false);
   const [tagIn, setTagIn] = useState("");
   const noDisc = f.type === "rx_medicine";   // συνταγογραφούμενα → καμία έκπτωση (διατίμηση)
+  const erp = item.erp_mtrl != null;          // SoftOne: όνομα/τιμές/ΦΠΑ/απόθεμα μόνο από το ERP (ο server τα αγνοεί)
   useEffect(() => {
     let alive = true; let obj = "";
     if (item.image_id) apiBlob(`/catalog/image/${item.image_id}`).then((b) => { if (!alive) return; obj = URL.createObjectURL(b); setImg(obj); }).catch(() => {});
@@ -556,9 +580,9 @@ function EditModal({ item, t, onClose, onDone }: { item: Item; t: (a: string, b:
     } catch { await appAlert(t("Αποτυχία αποθήκευσης.", "Save failed.")); }
     setBusy(false);
   }
-  const Fld = ({ k, label, type = "text", ph }: { k: string; label: string; type?: string; ph?: string }) => (
+  const Fld = ({ k, label, type = "text", ph, dis }: { k: string; label: string; type?: string; ph?: string; dis?: boolean }) => (
     <label className="block text-sm"><span className="mb-1 block text-xs text-slate-500">{label}</span>
-      <input type={type} value={(f as Record<string, unknown>)[k] as string ?? ""} onChange={(e) => set(k, type === "number" ? parseFloat(e.target.value) || 0 : e.target.value)} placeholder={ph} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-600 dark:bg-slate-800" /></label>
+      <input type={type} disabled={dis} value={(f as Record<string, unknown>)[k] as string ?? ""} onChange={(e) => set(k, type === "number" ? parseFloat(e.target.value) || 0 : e.target.value)} placeholder={ph} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100 disabled:text-slate-500 dark:border-slate-600 dark:bg-slate-800 dark:disabled:bg-slate-800" /></label>
   );
   return (
     <Modal size="xl" title={isNew ? t("Νέο είδος αποθήκης", "New warehouse item") : `${t("Επεξεργασία", "Edit")} — ${item.name}`} onClose={onClose}>
@@ -599,18 +623,24 @@ function EditModal({ item, t, onClose, onDone }: { item: Item; t: (a: string, b:
         <label className="col-span-full block text-sm"><span className="mb-1 block text-xs font-medium text-slate-500">Barcode</span>
           <input value={f.barcode} disabled={!isNew} onChange={(e) => set("barcode", e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2.5 font-mono text-sm disabled:bg-slate-100 dark:border-slate-600 dark:bg-slate-800 dark:disabled:bg-slate-800" /></label>
         <label className="col-span-full block text-sm sm:col-span-2 lg:col-span-3"><span className="mb-1 block text-xs font-medium text-slate-500">{t("Όνομα", "Name")}</span>
-          <input value={f.name} onChange={(e) => set("name", e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm dark:border-slate-600 dark:bg-slate-800" /></label>
+          <input value={f.name} disabled={erp} onChange={(e) => set("name", e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm disabled:bg-slate-100 disabled:text-slate-500 dark:border-slate-600 dark:bg-slate-800" /></label>
+        {erp && (
+          <p className="col-span-full rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs text-indigo-900 dark:border-indigo-900/50 dark:bg-indigo-950/30 dark:text-indigo-100">
+            {t("Το είδος έρχεται από το SoftOne σου. Όνομα, λιανική, χονδρική, ΦΠΑ και απόθεμα αλλάζουν στο SoftOne και ενημερώνονται εδώ μόνα τους. Όλα τα υπόλοιπα τα αλλάζεις κανονικά.", "This item comes from your SoftOne. Name, retail, cost, VAT and stock are changed in SoftOne and update here automatically. Everything else you edit as usual.")}
+            {item.erp_stock && <span className="mt-1 block">{t("Στο SoftOne", "In SoftOne")}: {t("απόθεμα", "stock")} {fmtNum(item.erp_stock.stock)} · {t("δεσμευμένα σε παραγγελίες", "reserved in orders")} {fmtNum(item.erp_stock.reserved)} · {t("διαθέσιμα", "available")} <b>{fmtNum(item.erp_stock.available)}</b>{item.erp_unit ? ` ${item.erp_unit}` : ""}</span>}
+          </p>
+        )}
         <label className="block text-sm"><span className="mb-1 block text-xs text-slate-500">{t("Τύπος", "Type")}</span>
           <select value={f.type} onChange={(e) => set("type", e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-600 dark:bg-slate-800">
             {Object.entries(TYPE_EL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
-        {Fld({ k: "price_eur", label: t("Λιανική (€)", "Retail (€)"), type: "number" })}
-        {Fld({ k: "cost_eur", label: t("Χονδρική/κόστος (€)", "Cost (€)"), type: "number" })}
+        {Fld({ k: "price_eur", label: t("Λιανική (€)", "Retail (€)"), type: "number", dis: erp })}
+        {Fld({ k: "cost_eur", label: t("Χονδρική/κόστος (€)", "Cost (€)"), type: "number", dis: erp })}
         <label className="block text-sm"><span className="mb-1 block text-xs text-slate-500">{t("ΦΠΑ %", "VAT %")}</span>
-          <select value={f.vat_rate ?? defVat} onChange={(e) => set("vat_rate", +e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-600 dark:bg-slate-800">
+          <select disabled={erp} value={f.vat_rate ?? defVat} onChange={(e) => set("vat_rate", +e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-600 dark:bg-slate-800">
             {vatCfg.rates.map((r) => <option key={r} value={r}>{r === 0 ? t("0% / Απαλλ.", "0% / Exempt") : `${r}%`}</option>)}
           </select></label>
         <label className="flex items-center gap-2 self-end rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-600">
-          <input type="checkbox" checked={f.price_includes_vat ?? true} onChange={(e) => set("price_includes_vat", e.target.checked)} className="h-4 w-4" />
+          <input type="checkbox" disabled={erp} checked={f.price_includes_vat ?? true} onChange={(e) => set("price_includes_vat", e.target.checked)} className="h-4 w-4" />
           <span className="text-xs text-slate-600 dark:text-slate-300">{t("Η λιανική περιλαμβάνει ΦΠΑ", "Retail includes VAT")}</span>
         </label>
         {(f.price_eur > 0) && (f.vat_rate ?? defVat) > 0 && (
@@ -618,7 +648,7 @@ function EditModal({ item, t, onClose, onDone }: { item: Item; t: (a: string, b:
             {(() => { const v = (f.vat_rate ?? defVat) / 100; const net = (f.price_includes_vat ?? true) ? f.price_eur / (1 + v) : f.price_eur; const gross = (f.price_includes_vat ?? true) ? f.price_eur : f.price_eur * (1 + v); return t(`Καθαρή: ${net.toFixed(2)}€ · ΦΠΑ ${(f.vat_rate ?? defVat)}%: ${(gross - net).toFixed(2)}€ · Μικτή: ${gross.toFixed(2)}€`, `Net: ${net.toFixed(2)}€ · VAT: ${(gross - net).toFixed(2)}€ · Gross: ${gross.toFixed(2)}€`); })()}
           </p>
         )}
-        {Fld({ k: "stock_qty", label: t("Απόθεμα (τεμ)", "Stock (units)"), type: "number" })}
+        {Fld({ k: "stock_qty", label: t("Απόθεμα (τεμ)", "Stock (units)"), type: "number", dis: erp })}
         {Fld({ k: "min_stock", label: t("Σημείο αναπαραγγελίας", "Reorder point"), type: "number" })}
         {Fld({ k: "supplier", label: t("Προμηθευτής", "Supplier") })}
         {Fld({ k: "location", label: t("Θέση / ράφι", "Location / shelf") })}

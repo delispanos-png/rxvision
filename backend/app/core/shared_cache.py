@@ -74,3 +74,11 @@ async def claim(k: str, ttl: int) -> bool:
         return bool(await _redis().set(k, "1", nx=True, ex=ttl))
     except Exception:  # noqa: BLE001
         return False
+
+
+async def release(k: str) -> None:
+    """Αφήνει ένα `claim` πριν λήξει (η δουλειά τελείωσε). Αποτυχία → λήγει μόνο του στο ttl."""
+    try:
+        await _redis().delete(k)
+    except Exception:  # noqa: BLE001
+        pass

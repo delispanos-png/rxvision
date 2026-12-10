@@ -39,6 +39,33 @@ make unseal     # unseal Vault after a restart
 - **Nightly Mongo backup:** `/etc/cron.d/rxvision-backup` runs `infra/scripts/mongo-backup.sh`
   at 03:30 → gzip archives in `backups/` (last 14 kept). Restore:
   `docker exec -i rxvision-mongo-1 mongorestore --archive --gzip --drop < backups/<file>`.
+- **Mongo file limit (08/12/2026):** every rs0 member runs with `nofile 64000` +
+  `stop_grace_period 60s`. With the docker default (1024) mongod hit «Too many open files» →
+  WT_PANIC → restart (52× on DB01). Stop mongod with `docker stop -t 60`.
+- **Log retention:** docker json-file 20m×3 (`/etc/docker/daemon.json`), 04:00 trim of any
+  `*-json.log` >50M (`/etc/cron.d/rxvision-log-trim`), journald 300M/30 days.
+
+## Self-heal (Αυτοδιόρθωση) — `services/self_heal.py`
+Celery beat `self-heal` every 5′ (fast lane, task `app.workers.self_heal.run`). Each step is
+isolated; the result goes to `selfheal_state.last_run`, events to `selfheal_events`.
+Admin page: `/admin/self-heal` (perm `cloud:read`; removing an index needs `cloud:ops`).
+
+| Step | What it does |
+|---|---|
+| `check_members` | rs0 health, restart detection (uptime drop), replication lag >60s → alert |
+| `check_connections` | connections >70% of the limit → alert |
+| `ensure_profiler` | profiler level 1, slowms 200, `system.profile` 16MB (re-armed every run) |
+| `collect_slow` | reads new profiler entries → daily stats per query *shape* (fields only, never values) |
+| `auto_index` | creates an `auto_*` index for a frequent slow shape that no index covers |
+| `verify_indexes` | after 24h marks each auto index effective/ineffective |
+| `check_disks` | app node ≥80% → enqueue `prune` in `ops_commands` (6h cooldown); DB node → critical alert only |
+
+**Auto-index brakes:** ≥20 runs/day, ≥10″ total, scanned/returned ≥500, ≤4 fields, tenant_id
+first (ESR rule), 1 per collection/day, 3/day total, ≤30 indexes per collection, never on
+`audit_logs`/selfheal collections. A shape that is slow *despite* an index → warning «needs code
+change» (no auto action). Notifications: email to platform admins, SMS for critical, throttled
+via `ops_alerts`. Auto indexes are recorded in `selfheal_indexes`; to keep one permanently, move
+it into `core/db.py::INDEXES`.
 
 ## Re-seed demo data
 ```bash

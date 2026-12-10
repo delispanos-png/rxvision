@@ -31,6 +31,8 @@ units** (λεπτά, integer) για ακρίβεια — όχι float.
 | `profitability_snapshots` | precomputed κερδοφορία |
 | `sync_jobs` | εργασίες ingestion |
 | `audit_logs` | audit trail |
+| `erp_connections` | εγκαταστάσεις SoftOne ERP φαρμακείων (platform, χωρίς tenant_id· κωδικός κρυπτογραφημένος) — σύνδεση ανά φαρμακείο στο `tenants.softone_erp`· είδη με `pharmacy_products.erp_mtrl` — βλ. docs/softone-erp.md |
+| `selfheal_events` / `selfheal_state` / `selfheal_query_stats` / `selfheal_indexes` | μηχανισμός αυτοδιόρθωσης (platform, χωρίς tenant_id· μόνο σχήματα ερωτημάτων, ποτέ τιμές) — βλ. OPERATIONS.md |
 | `module_settings` | ρυθμίσεις module ανά tenant |
 | `subscriptions` | συνδρομές/plans |
 

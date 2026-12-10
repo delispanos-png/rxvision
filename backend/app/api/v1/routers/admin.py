@@ -1902,6 +1902,172 @@ async def pharmacyone_sync(tenant_id: str, full: bool = False,
     return {"ok": True, "queued": True}
 
 
+# ── SoftOne ERP φαρμακείων (ΕΛΛΑΔΑ): είδη + απόθεμα από το ERP του φαρμακείου ───────────────────
+# Λογική: services/softone_erp.py. Ο κωδικός του ERP ΔΕΝ επιστρέφεται ποτέ (μόνο «έχει κωδικό»).
+class ErpConnIn(BaseModel):
+    name: str | None = Field(None, max_length=80)
+    domain: str = Field(..., max_length=63)
+    username: str = Field(..., max_length=80)
+    password: str | None = Field(None, max_length=200)   # κενό στην ενημέρωση = κράτα τον υπάρχοντα
+    app_id: str = Field(..., max_length=20)
+    refid: str = Field(..., max_length=20)
+    setup_company: int
+    setup_branch: int
+
+
+class ErpLinkIn(BaseModel):
+    connection_id: str = Field(..., max_length=40)
+    company: int
+    branch: int
+    whouse: int
+
+
+class ErpEnabledIn(BaseModel):
+    enabled: bool
+
+
+class ErpParamsIn(BaseModel):
+    connection_id: str = Field(..., max_length=40)
+
+
+def _erp_fail(exc) -> HTTPException:
+    return HTTPException(http_status.HTTP_502_BAD_GATEWAY, {"error": exc.code, "detail": exc.detail})
+
+
+async def _gr_tenant(tenant_id: str) -> None:
+    t = await shared_db()["tenants"].find_one({"_id": tenant_id}, {"country": 1})
+    if not t:
+        raise HTTPException(http_status.HTTP_404_NOT_FOUND, "not_found")
+    if (t.get("country") or "GR").upper() != "GR":
+        raise HTTPException(http_status.HTTP_409_CONFLICT, "not_greece")
+
+
+async def _erp_audit(ctx: PlatformContext, action: str, **extra) -> None:
+    await shared_db()["audit_logs"].insert_one({"action": f"softone_erp_{action}", "by": ctx.email,
+                                                "at": datetime.now(tz=timezone.utc), **extra})
+
+
+@router.get("/softone-erp/connections")
+async def erp_connections(_: PlatformContext = Depends(get_platform_admin)):
+    from app.services import softone_erp as erp
+    return jsonsafe({"items": await erp.list_connections()})
+
+
+@router.post("/softone-erp/connections")
+async def erp_connection_create(body: ErpConnIn, ctx: PlatformContext = Depends(get_platform_admin)):
+    from app.services import softone_erp as erp
+    try:
+        c = await erp.save_connection(body.model_dump())
+    except ValueError as exc:
+        raise HTTPException(http_status.HTTP_400_BAD_REQUEST, str(exc)) from None
+    await _erp_audit(ctx, "connection_created", connection_id=c["id"], domain=c["domain"])
+    return jsonsafe(c)
+
+
+@router.put("/softone-erp/connections/{conn_id}")
+async def erp_connection_update(conn_id: str, body: ErpConnIn, ctx: PlatformContext = Depends(get_platform_admin)):
+    from app.services import softone_erp as erp
+    try:
+        c = await erp.save_connection(body.model_dump(), conn_id)
+    except LookupError:
+        raise HTTPException(http_status.HTTP_404_NOT_FOUND, "not_found") from None
+    except ValueError as exc:
+        raise HTTPException(http_status.HTTP_400_BAD_REQUEST, str(exc)) from None
+    await _erp_audit(ctx, "connection_updated", connection_id=conn_id,
+                     password_changed=bool(body.password))
+    return jsonsafe(c)
+
+
+@router.delete("/softone-erp/connections/{conn_id}")
+async def erp_connection_delete(conn_id: str, ctx: PlatformContext = Depends(get_platform_admin)):
+    from app.services import softone_erp as erp
+    try:
+        await erp.delete_connection(conn_id)
+    except ValueError:
+        raise HTTPException(http_status.HTTP_409_CONFLICT, "in_use") from None
+    await _erp_audit(ctx, "connection_deleted", connection_id=conn_id)
+    return {"ok": True}
+
+
+@router.post("/softone-erp/connections/{conn_id}/test")
+async def erp_connection_test(conn_id: str, _: PlatformContext = Depends(get_platform_admin)):
+    from app.services import softone_erp as erp
+    try:
+        p = await erp.get_params(conn_id)
+    except erp.ErpError as exc:
+        return {"ok": False, "error": exc.code, "detail": exc.detail}
+    return {"ok": True, "companies": len(p["companies"]),
+            "whouses": sum(len(c["whouses"]) for c in p["companies"])}
+
+
+@router.get("/tenants/{tenant_id}/softone-erp")
+async def erp_tenant_status(tenant_id: str, _: PlatformContext = Depends(get_platform_admin)):
+    from app.services import softone_erp as erp
+    await _gr_tenant(tenant_id)
+    conns = [{"id": c["id"], "name": c["name"], "domain": c["domain"]} for c in await erp.list_connections()]
+    return jsonsafe({"state": await erp.state(tenant_id), "connections": conns})
+
+
+@router.post("/tenants/{tenant_id}/softone-erp/params")
+async def erp_tenant_params(tenant_id: str, body: ErpParamsIn, _: PlatformContext = Depends(get_platform_admin)):
+    """Εταιρείες → υποκαταστήματα/αποθήκες του ERP, για τις τρεις επιλογές."""
+    from app.services import softone_erp as erp
+    await _gr_tenant(tenant_id)
+    try:
+        return jsonsafe(await erp.get_params(body.connection_id))
+    except erp.ErpError as exc:
+        raise _erp_fail(exc) from None
+
+
+@router.put("/tenants/{tenant_id}/softone-erp")
+async def erp_tenant_link(tenant_id: str, body: ErpLinkIn, ctx: PlatformContext = Depends(get_platform_admin)):
+    """Αποθήκευση επιλογής + πλήρης πρώτη λήψη στο παρασκήνιο."""
+    from app.services import softone_erp as erp
+    from app.workers.softone_erp import sync_one
+    await _gr_tenant(tenant_id)
+    try:
+        st = await erp.link(tenant_id, connection_id=body.connection_id, company=body.company,
+                            branch=body.branch, whouse=body.whouse)
+    except erp.ErpError as exc:
+        raise _erp_fail(exc) from None
+    await _erp_audit(ctx, "linked", tenant_id=tenant_id, connection_id=body.connection_id,
+                     company=body.company, branch=body.branch, whouse=body.whouse)
+    sync_one.delay(tenant_id, not st.get("items_last_sync"))
+    return jsonsafe({"state": st, "queued": True})
+
+
+@router.patch("/tenants/{tenant_id}/softone-erp")
+async def erp_tenant_enabled(tenant_id: str, body: ErpEnabledIn, ctx: PlatformContext = Depends(get_platform_admin)):
+    from app.services import softone_erp as erp
+    await _gr_tenant(tenant_id)
+    if not (await erp.state(tenant_id)).get("connection_id"):
+        raise HTTPException(http_status.HTTP_409_CONFLICT, "not_linked")
+    await erp.set_enabled(tenant_id, body.enabled)
+    await _erp_audit(ctx, "enabled" if body.enabled else "paused", tenant_id=tenant_id)
+    return jsonsafe({"state": await erp.state(tenant_id)})
+
+
+@router.delete("/tenants/{tenant_id}/softone-erp")
+async def erp_tenant_unlink(tenant_id: str, ctx: PlatformContext = Depends(get_platform_admin)):
+    """Αποσύνδεση: τα είδη μένουν με τις τελευταίες τιμές/απόθεμα και ξεκλειδώνουν."""
+    from app.services import softone_erp as erp
+    await _gr_tenant(tenant_id)
+    res = await erp.unlink(tenant_id)
+    await _erp_audit(ctx, "unlinked", tenant_id=tenant_id, released=res.get("released"))
+    return res
+
+
+@router.post("/tenants/{tenant_id}/softone-erp/sync")
+async def erp_tenant_sync(tenant_id: str, full: bool = False, _: PlatformContext = Depends(get_platform_admin)):
+    from app.services import softone_erp as erp
+    from app.workers.softone_erp import sync_one
+    await _gr_tenant(tenant_id)
+    if not (await erp.state(tenant_id)).get("connection_id"):
+        raise HTTPException(http_status.HTTP_409_CONFLICT, "not_linked")
+    sync_one.delay(tenant_id, full)
+    return {"ok": True, "queued": True}
+
+
 # ── Κύπρος: «Κατάλογος ειδών Κύπρου» (ξεχωριστή οθόνη /admin/cy-catalog) ───────────────────────
 class CyTypesIn(BaseModel):
     types: list[str] = []

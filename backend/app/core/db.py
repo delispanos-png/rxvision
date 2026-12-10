@@ -202,6 +202,9 @@ INDEXES: list[tuple[str, list[tuple[str, int]], dict]] = [
     #  · η διαθεσιμότητα Profarm ενημερώνει ανά profarm_pid → 41.565 έγγραφα/ενημέρωση, 1.120/ημέρα
     ("pharmacy_products", [("tenant_id", 1), ("profarm_pid", 1)],
      {"partialFilterExpression": {"profarm_pid": {"$type": "string"}}}),
+    #  · SoftOne ERP: κάθε σελίδα αποθέματος ενημερώνει ανά erp_mtrl (services/softone_erp.py)
+    ("pharmacy_products", [("tenant_id", 1), ("erp_mtrl", 1)],
+     {"partialFilterExpression": {"erp_mtrl": {"$type": "int"}}}),
     #  · «νέοι πελάτες σήμερα»: ύπαρξη προηγούμενης εκτέλεσης ανά πελάτη
     ("prescription_executions", [("tenant_id", 1), ("patient_ref", 1), ("executed_at", -1)], {}),
     #  · self-heal «άυλη»: εκτελέσεις χωρίς details.intangible (ερώτημα `None` → χρησιμοποιεί index)

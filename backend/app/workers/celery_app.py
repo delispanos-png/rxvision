@@ -25,6 +25,7 @@ celery_app = Celery(
         "app.workers.integrity",
         "app.workers.intelligence_warm",
         "app.workers.self_heal",
+        "app.workers.softone_erp",
     ],
 )
 
@@ -49,6 +50,7 @@ _QUEUE_BY_MODULE = {
     "integrity": "maintenance",     # νυχτερινός αυτοέλεγχος δεδομένων — κανείς δεν περιμένει
     "intelligence_warm": "maintenance",   # προετοιμασία Patient Intelligence — κανείς δεν περιμένει
     "cy_pharmacyone": "sync",       # Κύπρος: εξωτερικό API PharmacyOne — αργό, κανείς δεν περιμένει
+    "softone_erp": "sync",          # SoftOne ERP φαρμακείων: εξωτερικό API — αργό, κανείς δεν περιμένει
     # Ό,τι δεν αναφέρεται εδώ → "fast": comms, reminders, billing, sessions, coach,
     # copilot_routines, ops_health, capacity. Κοινό τους: κάποιος ΑΝΘΡΩΠΟΣ περιμένει
     # (ο φύλακας διαθεσιμότητας κόμβου είναι ελαφρύς και το παράθυρο αποθέματος στενό).
@@ -508,6 +510,17 @@ celery_app.conf.beat_schedule = {
     "self-heal": {
         "task": "app.workers.self_heal.run",
         "schedule": crontab(minute="*/5"),
+    },
+    # SoftOne ERP φαρμακείων: είδη + απόθεμα ό,τι άλλαξε κάθε 5′· τη νύχτα και ΠΛΗΡΕΣ απόθεμα
+    # (διαγραμμένα παραστατικά δεν φαίνονται με timestamp — προδιαγραφή API §5).
+    "softone-erp-sync": {
+        "task": "app.workers.softone_erp.sync_all",
+        "schedule": crontab(minute="2-59/5"),
+    },
+    "softone-erp-nightly": {
+        "task": "app.workers.softone_erp.sync_all",
+        "schedule": crontab(hour=1, minute=20),
+        "kwargs": {"nightly": True},
     },
     "ops-health-check": {
         "task": "app.workers.ops_health.check",

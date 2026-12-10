@@ -101,7 +101,8 @@ async def run_for_tenant(tenant_id: str, *, dry_run: bool = False, full: bool = 
     mine: dict[str, dict] = {}
     # Φέρνουμε και τα περιγραφικά πεδία, για να γράφουμε ΜΟΝΟ όπου υπάρχει διαφορά (βλ. παρακάτω).
     async for d in col.find({"tenant_id": tenant_id},
-                            {"barcode": 1, "price_cents": 1, "seed_price_cents": 1, **{k: 1 for k in fields}}):
+                            {"barcode": 1, "price_cents": 1, "seed_price_cents": 1, "erp_mtrl": 1,
+                             **{k: 1 for k in fields}}):
         if d.get("barcode"):
             mine[str(d["barcode"])] = d
 
@@ -155,8 +156,12 @@ async def run_for_tenant(tenant_id: str, *, dry_run: bool = False, full: bool = 
         # ΜΟΝΟ ό,τι διαφέρει. Πριν γράφαμε σε ΚΑΘΕ είδος που πέρασε τον έλεγχο ημερομηνίας, ακόμη κι
         # όταν ήταν ίδιο — 48.000 άσκοπες εγγραφές σε ένα πλήρες πέρασμα (18/11/2026).
         patch = {k: p[k] for k in fields if k in p and cur.get(k) != p[k]}
+        erp = isinstance(cur.get("erp_mtrl"), int)
+        if erp:   # είδος από το SoftOne του φαρμακείου: όνομα/τιμές/ΦΠΑ/barcodes τα ορίζει ΜΟΝΟ το ERP
+            from app.services.softone_erp import ERP_OWNED
+            patch = {k: v for k, v in patch.items() if k not in ERP_OWNED}
         # Η τιμή περνά μόνο αν είναι ακόμη «δική μας» (δεν την έχει αλλάξει ο φαρμακοποιός).
-        untouched = (cur.get("seed_price_cents") is not None
+        untouched = (not erp and cur.get("seed_price_cents") is not None
                      and cur.get("price_cents") == cur.get("seed_price_cents"))
         old_price, new_price = cur.get("price_cents"), p.get("price_cents")
         if untouched and old_price != new_price:
@@ -169,7 +174,7 @@ async def run_for_tenant(tenant_id: str, *, dry_run: bool = False, full: bool = 
             events.append({"tenant_id": tenant_id, "run_at": run_at, "kind": "price",
                            "barcode": bc, "name": p.get("name"), "type": p.get("type"),
                            "old_price_cents": old_price, "price_cents": new_price})
-        elif (p.get("name") or "") != (cur.get("name") or ""):
+        elif not erp and (p.get("name") or "") != (cur.get("name") or ""):
             events.append({"tenant_id": tenant_id, "run_at": run_at, "kind": "renamed",
                            "barcode": bc, "name": p.get("name"), "old_name": cur.get("name"),
                            "type": p.get("type")})
