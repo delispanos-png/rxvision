@@ -6,6 +6,10 @@
 - `cancelled=True` → μένει αποθηκευμένη αλλά βγαίνει από κάθε σύνολο.
 - Πόντοι πιστότητας: ΜΙΑ φορά ανά external_id (dedup στο loyalty_program), μόνο σε νέα, μη-ακυρωμένη
   πώληση με συνδεδεμένο `customer_ref`. Αποτυχία πίστωσης δεν χαλάει ποτέ την πώληση.
+- ΙΔΙΟ ΠΑΡΑΘΥΡΟ ΜΕ ΤΑ ΔΕΔΟΜΕΝΑ ΗΔΥΚΑ (απόφαση ιδιοκτήτη 10/12/2026): πώληση πριν από την αρχή του
+  παραθύρου διατήρησης του φαρμακείου (`data_retention.tenant_cutoff`) → `out_of_window`, δεν αποθηκεύεται·
+  όσες βγαίνουν από το παράθυρο σβήνονται μαζί με τις συνταγές (`data_retention.purge_old`). Έτσι οι
+  πωλήσεις και οι συνταγές καλύπτουν ΠΑΝΤΑ την ίδια περίοδο και οι συγκρίσεις στέκουν.
 """
 
 from __future__ import annotations
@@ -52,10 +56,25 @@ def build(sale: dict) -> dict:
     }
 
 
-async def upsert(tenant_id: str, sale: dict, *, source: str, api_key_id: str | None = None) -> dict:
-    """→ {"status": accepted|updated|duplicate, "loyalty_cents": int}."""
+async def window_start(tenant_id: str) -> datetime:
+    """Η πρώτη ημέρα που κρατάμε — η ΙΔΙΑ με τις συνταγές ΗΔΥΚΑ του φαρμακείου."""
+    from app.services.data_retention import tenant_cutoff
+    return await tenant_cutoff(shared_db(), tenant_id)
+
+
+def _aware(d: datetime) -> datetime:
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
+async def upsert(tenant_id: str, sale: dict, *, source: str, api_key_id: str | None = None,
+                 since: datetime | None = None) -> dict:
+    """→ {"status": accepted|updated|duplicate|out_of_window, "loyalty_cents": int}.
+    `since`: η αρχή του παραθύρου, αν ο καλών την έχει ήδη (μαζικές λήψεις) — αλλιώς διαβάζεται."""
     db = shared_db()
     doc = build(sale)
+    sold = doc["sold_at"]
+    if isinstance(sold, datetime) and _aware(sold) < _aware(since or await window_start(tenant_id)):
+        return {"status": "out_of_window", "loyalty_cents": 0}
     fp = _fingerprint(doc)
     now = datetime.now(tz=timezone.utc)
     cur = await db["pos_sales"].find_one({"tenant_id": tenant_id, "external_id": doc["external_id"]},

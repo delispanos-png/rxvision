@@ -16,7 +16,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 #: Έκδοση ΤΟΥ API — SINGLE SOURCE OF TRUTH. Τη διαβάζουν και το Swagger και το `GET /v1/ping`,
 #: ώστε να μην μπορούν ΠΟΤΕ να διαφωνήσουν. Ο κανόνας είναι στο `create_partner_app()`.
-API_VERSION = "1.3.0"
+API_VERSION = "1.3.1"
 
 DESCRIPTION = """
 Welcome to the **RxVision Partner API**.
@@ -215,6 +215,14 @@ version keeps serving while you migrate. So `1.x` will never break your integrat
 ---
 
 ## 10. Changelog
+
+### 1.3.1 — 10/12/2026
+*Changed — `POST /v1/sales`*
+- Sales dated before the start of the pharmacy's data window are rejected with reason
+  `before_data_window`. The window is the same period we keep for the pharmacy's prescription data
+  (the current year plus the two previous full years, or more if the pharmacy has extended it), so
+  sales and prescriptions always cover the same dates. Sales that later fall out of the window are
+  removed together with the prescriptions. Nothing changes for sales inside the window.
 
 ### 1.3.0 — 10/12/2026
 **Commercial systems — your ERP can now run the pharmacy's warehouse and send every receipt.**

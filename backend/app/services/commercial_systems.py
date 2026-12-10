@@ -12,6 +12,12 @@
 στο πρόγραμμα που το έστειλε μέσω API. Και στις δύο περιπτώσεις τα `ERP_OWNED` πεδία τα γράφει ΜΟΝΟ ο
 ιδιοκτήτης (κλείδωμα: `repositories/pharmacy_catalog.is_erp`).
 
+ΜΙΑ ΠΗΓΗ ΑΛΗΘΕΙΑΣ (απόφαση ιδιοκτήτη 10/12/2026): όταν το πρόγραμμα ορίζει τον κατάλογο (`owns_catalog`),
+τιμές/χονδρική/ΦΠΑ/όνομα/barcodes/απόθεμα/ενεργό έρχονται ΜΟΝΟ από αυτό. Profarm, νυχτερινός κατάλογος και
+τιμές ΗΔΥΚΑ δεν τα αγγίζουν — μένουν για ό,τι δεν δίνει το ERP (φωτογραφίες, περιγραφές, κατηγορίες) — και
+ΚΑΝΕΝΑ νέο είδος δεν μπαίνει από άλλη πηγή. Είδη που δεν υπάρχουν στο ERP «αποσύρονται» (`RETIRED`:
+ανενεργά, με ό,τι είχαν)· αν εμφανιστούν αργότερα στο ERP με το ίδιο barcode, ξαναζωντανεύουν.
+
 Ο κατάλογος ζει στη βάση (`commercial_systems`, πλατφόρμα): νέο πρόγραμμα = νέα εγγραφή, όχι κώδικας.
 """
 
@@ -156,6 +162,7 @@ async def set_tenant_system(tenant_id: str, system_id: str | None, *, by: str | 
     released = 0
     if old and old != system_id:
         released = await release_items(tenant_id, old)
+        await restore_retired(tenant_id)
     if new:
         await db["tenants"].update_one({"_id": tenant_id}, {"$set": {
             FIELD: {"id": new["id"], "set_at": _now(), "set_by": by},
@@ -169,6 +176,44 @@ async def release_items(tenant_id: str, system_id: str) -> int:
     from app.repositories.pharmacy_catalog import PharmacyCatalogRepository
     res = await PharmacyCatalogRepository(tenant_id=tenant_id).update_many(
         {"erp_source": system_id}, {"$unset": {"erp_source": "", "erp_ref": ""}})
+    return getattr(res, "modified_count", 0)
+
+
+# ── μία πηγή αλήθειας για τον κατάλογο ────────────────────────────────────────────────────────────
+RETIRED = "erp_retired"                 # είδος που ΔΕΝ υπάρχει στο ERP → ανενεργό (αναστρέψιμο)
+
+
+async def owns_catalog(tenant_id: str, db=None) -> bool:
+    """Ορίζει το εμπορικό πρόγραμμα τον κατάλογο του φαρμακείου; Γέφυρα SoftOne ρυθμισμένη με «είδη», ή
+    πρόγραμμα API που έχει ήδη στείλει είδη. Αν ναι, καμία άλλη πηγή δεν προσθέτει είδη ή αλλάζει τιμές.
+    `db`: η βάση του καλούντος repository (ίδια σύνδεση)· αλλιώς η κοινή."""
+    db = db if db is not None else shared_db()
+    t = await db["tenants"].find_one({"_id": tenant_id}, {FIELD: 1, "softone_erp": 1}) or {}
+    st = t.get("softone_erp") or {}
+    if st.get("connection_id") and st.get("company") and st.get("sync_items", True):
+        return True
+    sid = (t.get(FIELD) or {}).get("id")
+    if not sid or sid == "softone":
+        return False
+    return await db["pharmacy_products"].count_documents(   # tenant-ok: φίλτρο tenant_id
+        {"tenant_id": tenant_id, "erp_source": sid}, limit=1) > 0
+
+
+async def retire_foreign_items(tenant_id: str) -> int:
+    """Ό,τι ενεργό ΔΕΝ ανήκει στο πρόγραμμα → ανενεργό με σημάδι. Καλείται ΜΟΝΟ μετά από πλήρη, μη-κενή
+    λίστα ειδών του ERP (αλλιώς ένα λάθος ρύθμισης θα «έσβηνε» την αποθήκη)."""
+    from app.repositories.pharmacy_catalog import PharmacyCatalogRepository
+    res = await PharmacyCatalogRepository(tenant_id=tenant_id).update_many(
+        {"erp_mtrl": {"$exists": False}, "erp_source": {"$in": [None, ""]}, "active": {"$ne": False}},
+        {"$set": {"active": False, RETIRED: True, "updated_at": _now()}})
+    return getattr(res, "modified_count", 0)
+
+
+async def restore_retired(tenant_id: str) -> int:
+    """Αντίστροφο: το πρόγραμμα δεν ορίζει πια τον κατάλογο (αποσύνδεση/αλλαγή/«είδη» κλειστό)."""
+    from app.repositories.pharmacy_catalog import PharmacyCatalogRepository
+    res = await PharmacyCatalogRepository(tenant_id=tenant_id).update_many(
+        {RETIRED: True}, {"$set": {"active": True, "updated_at": _now()}, "$unset": {RETIRED: ""}})
     return getattr(res, "modified_count", 0)
 
 

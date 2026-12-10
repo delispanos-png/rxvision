@@ -1,6 +1,6 @@
 """Εμπορικό πρόγραμμα (services/commercial_systems.py) + Partner API 1.3.0: ό,τι κάνει η γέφυρα SoftOne
 το κάνει και το API, με το ΙΔΙΟ κλείδωμα. Κανένα δίκτυο — mongomock."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi import HTTPException
@@ -123,3 +123,24 @@ async def test_sales_resend_identical_is_duplicate_changed_is_update_cancel_drop
     # (τα σύνολα με ζώνη ώρας δεν τα υποστηρίζει το mongomock — ελέγχουμε το φίλτρο που χρησιμοποιούν)
     live = await mem["pos_sales"].count_documents({"tenant_id": T, "cancelled": {"$ne": True}})
     assert live == 0 and await mem["pos_sales"].count_documents({"tenant_id": T}) == 1
+
+
+async def test_sales_before_the_hdika_window_are_rejected_and_purged_with_prescriptions(mem, monkeypatch):  # noqa: F811
+    """Πωλήσεις και συνταγές ΗΔΥΚΑ καλύπτουν ΠΑΝΤΑ την ίδια περίοδο (data_retention.tenant_cutoff)."""
+    from app.api.partner.schemas import SaleIn
+    from app.api.partner.v1 import sales
+    from app.services import data_retention
+    line = [{"barcode": "1", "quantity": 1, "unit_price_cents": 100}]
+    now = datetime.now(tz=timezone.utc)
+    start = data_retention.cutoff_for(36, now)
+    old = SaleIn(external_id="OLD", sold_at=start.replace(day=1) - timedelta(days=1), lines=line)
+    new = SaleIn(external_id="NEW", sold_at=start + timedelta(days=1), lines=line)
+    r = await sales([old, new], ctx=_ctx())
+    assert r["accepted"] == 1 and r["rejected"][0]["reason"] == "before_data_window"
+    assert await mem["pos_sales"].count_documents({"tenant_id": T}) == 1
+    # Μια πώληση που ήταν μέσα στο παράθυρο και τώρα βγήκε: σβήνεται μαζί με τις συνταγές.
+    await mem["pos_sales"].insert_one({"tenant_id": T, "external_id": "AGED",
+                                       "sold_at": start - timedelta(days=10)})
+    res = await data_retention.purge_old(mem)
+    assert res["pos_sales"] == 1
+    assert sorted([d["external_id"] async for d in mem["pos_sales"].find({"tenant_id": T})]) == ["NEW"]

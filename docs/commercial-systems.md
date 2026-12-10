@@ -29,5 +29,5 @@ admin. **Όλα συνδέονται μέσω Partner API**· το SoftOne έχ�
 ## SoftOne `get_sales`
 Προδιαγραφή για τον διαχειριστή του ERP: docs/softone-get-sales-spec.md. Στη γέφυρα: μετά τα είδη/απόθεμα,
 `_sales_safe` (σφάλμα δεν ρίχνει ποτέ τον υπόλοιπο συγχρονισμό — π.χ. ERP χωρίς `get_sales` ακόμη).
-Ιστορικό ανά μήνα (3/κύκλο, πρόοδος `sales_backfill_next`, `timestamp` = `server_time` της αρχής)· μετά
+Ιστορικό ανά μήνα **από την αρχή του παραθύρου δεδομένων ΗΔΥΚΑ του φαρμακείου** (`pos_sales.window_start` = `data_retention.tenant_cutoff` — ίδια περίοδος με τις συνταγές· παλαιότερες πωλήσεις → `out_of_window`/API `before_data_window`, και σβήνονται στο `purge_old` μαζί με τις συνταγές) (3/κύκλο, πρόοδος `sales_backfill_next`, `timestamp` = `server_time` της αρχής)· μετά
 `timestamp`· νύχτα: 7 ημέρες με `from_date/to_date`, ό,τι λείπει → `cancelled` + `deleted_in_erp`.

@@ -356,11 +356,21 @@ def test_sale_mapping_return_is_negative_and_kind_from_product():
     assert s["sold_at"].hour == 9            # 11:42 ώρα Ελλάδας (χειμώνας) = 09:42 UTC
 
 
+def _window(monkeypatch, start):
+    """Σταθερή αρχή παραθύρου δεδομένων (αλλιώς εξαρτάται από τη σημερινή χρονιά)."""
+    from app.services import pos_sales
+
+    async def ws(_tid):
+        return start
+    monkeypatch.setattr(pos_sales, "window_start", ws)
+
+
 async def test_sales_backfill_by_month_then_timestamp_update_and_cancel(erp, mem, monkeypatch):
     e, fake = erp
     from datetime import datetime, timezone
     monkeypatch.setattr(e, "_now", lambda: datetime(2026, 12, 10, 12, tzinfo=timezone.utc))
-    monkeypatch.setattr(e, "SALES_BACKFILL_MONTHS", 24)
+    _window(monkeypatch, datetime(2024, 1, 1, tzinfo=timezone.utc))
+    monkeypatch.setattr(e, "SALES_BACKFILL_MONTHS", 40)
     fake.sales = [sale(1, "2025-03-04"), sale(2, "2026-12-09")]
     r = await e.sync_tenant(T)
     assert r["sales"]["ok"] and r["sales"]["accepted"] == 2 and r["sales"]["backfill"] == "done"
@@ -383,15 +393,34 @@ async def test_sales_backfill_resumes_where_it_stopped(erp, mem, monkeypatch):
     e, fake = erp
     from datetime import datetime, timezone
     monkeypatch.setattr(e, "_now", lambda: datetime(2026, 12, 10, 12, tzinfo=timezone.utc))
-    fake.sales = [sale(1, "2025-01-15")]
-    r = await e.sync_tenant(T)                       # 3 μήνες ανά κύκλο: Ιαν–Μαρ 2025
-    assert r["sales"]["backfill"] == "2025-04"
+    _window(monkeypatch, datetime(2024, 1, 1, tzinfo=timezone.utc))
+    fake.sales = [sale(1, "2024-01-15")]
+    r = await e.sync_tenant(T)                       # 3 μήνες ανά κύκλο, από την αρχή του παραθύρου ΗΔΥΚΑ
+    assert r["sales"]["backfill"] == "2024-04"
     assert (await e.state(T)).get("sales_last_sync") is None
     months = [b["from_date"] for f, b in fake.calls if f == "get_sales"]
-    assert months == ["2025-01-01", "2025-02-01", "2025-03-01"]
+    assert months == ["2024-01-01", "2024-02-01", "2024-03-01"]
     fake.calls.clear()
     await e.sync_tenant(T)
-    assert [b["from_date"] for f, b in fake.calls if f == "get_sales"][0] == "2025-04-01"
+    assert [b["from_date"] for f, b in fake.calls if f == "get_sales"][0] == "2024-04-01"
+
+
+async def test_sales_history_starts_at_the_hdika_window_and_skips_older(erp, mem, monkeypatch):
+    """Ίδια περίοδος με τις συνταγές ΗΔΥΚΑ: η λήψη ξεκινά από την αρχή του παραθύρου του φαρμακείου
+    και ό,τι παλαιότερο στείλει το ERP δεν αποθηκεύεται."""
+    e, fake = erp
+    from datetime import datetime, timezone
+    monkeypatch.setattr(e, "_now", lambda: datetime(2026, 12, 10, 12, tzinfo=timezone.utc))
+    _window(monkeypatch, datetime(2026, 11, 1, tzinfo=timezone.utc))
+    fake.sales = [sale(1, "2026-10-31"), sale(2, "2026-11-02")]
+    r = await e.sync_tenant(T)
+    assert [b["from_date"] for f, b in fake.calls if f == "get_sales"][0] == "2026-11-01"
+    assert r["sales"]["accepted"] == 1
+    # παλιό παραστατικό που άλλαξε στο ERP → έρχεται με timestamp, αλλά είναι εκτός παραθύρου
+    fake.sales = [sale(1, "2026-10-31", _changed="2026-12-11")]
+    r = await e.sync_tenant(T)
+    assert r["sales"]["out_of_window"] == 1 and r["sales"]["accepted"] == 0
+    assert [d["external_id"] async for d in mem["pos_sales"].find({"tenant_id": T})] == ["softone:2"]
 
 
 async def test_missing_get_sales_never_breaks_items_sync(erp, mem):
@@ -405,7 +434,8 @@ async def test_nightly_reconcile_marks_erp_deleted_sales(erp, mem, monkeypatch):
     e, fake = erp
     from datetime import datetime, timezone
     monkeypatch.setattr(e, "_now", lambda: datetime(2026, 12, 10, 12, tzinfo=timezone.utc))
-    monkeypatch.setattr(e, "SALES_BACKFILL_MONTHS", 24)
+    _window(monkeypatch, datetime(2024, 1, 1, tzinfo=timezone.utc))
+    monkeypatch.setattr(e, "SALES_BACKFILL_MONTHS", 40)
     fake.sales = [sale(1, "2026-12-08"), sale(2, "2026-12-09")]
     await e.sync_tenant(T)
     fake.sales = [sale(2, "2026-12-09")]             # το 1 διαγράφηκε φυσικά στο ERP
@@ -413,3 +443,81 @@ async def test_nightly_reconcile_marks_erp_deleted_sales(erp, mem, monkeypatch):
     assert r["sales"]["removed"] == 1
     s1 = await mem["pos_sales"].find_one({"tenant_id": T, "external_id": "softone:1"})
     assert s1["cancelled"] is True and s1["deleted_in_erp"] is True
+
+
+# ── μία πηγή αλήθειας (10/12/2026) ─────────────────────────────────────────────────────────────
+async def test_full_sync_retires_items_not_in_erp_and_they_come_back_when_erp_has_them(erp, mem):
+    e, fake = erp
+    await mem["pharmacy_products"].insert_many([
+        {"tenant_id": T, "barcode": "5299999999999", "name": "Μόνο Profarm", "source": "profarm", "active": True,
+         "price_cents": 500, "image_id": "img1"},
+        {"tenant_id": T, "barcode": "5299999999998", "name": "Ήδη ανενεργό", "active": False}])
+    r = await e.sync_tenant(T)
+    assert r["items"]["retired"] == 1
+    p = await _prod(mem, "5299999999999")
+    assert p["active"] is False and p["erp_retired"] is True and p["image_id"] == "img1"   # τίποτα δεν χάνεται
+    assert "erp_retired" not in await _prod(mem, "5299999999998")                         # δεν ήταν δικό μας
+    # χειροκίνητη επεξεργασία δεν το ξαναζωντανεύει
+    from app.repositories.pharmacy_catalog import PharmacyCatalogRepository
+    await PharmacyCatalogRepository(tenant_id=T).upsert({"barcode": "5299999999999", "name": "Χ", "active": True})
+    assert (await _prod(mem, "5299999999999"))["active"] is False
+    # μπήκε στο ERP με το ίδιο barcode → ξαναζωντανεύει, με το ERP ως πηγή
+    fake.items.append(item(9, code1="5299999999999", barcodes=[], _changed="2026-12-11"))
+    await e.sync_tenant(T)
+    p = await _prod(mem, "5299999999999")
+    assert p["active"] is True and p["erp_mtrl"] == 9 and "erp_retired" not in p and p["image_id"] == "img1"
+
+
+async def test_unlink_and_items_off_bring_retired_items_back(erp, mem):
+    e, fake = erp
+    await mem["pharmacy_products"].insert_one({"tenant_id": T, "barcode": "5299999999999", "active": True})
+    await e.sync_tenant(T)
+    assert (await _prod(mem, "5299999999999"))["active"] is False
+    await e.configure(T, company=1001, branch=1000, whouses=[1000], sync_items=False, sync_stock=False)
+    p = await _prod(mem, "5299999999999")
+    assert p["active"] is True and "erp_retired" not in p
+    await e.configure(T, company=1001, branch=1000, whouses=[1000])
+    await e.sync_tenant(T, full=True)
+    assert (await _prod(mem, "5299999999999"))["active"] is False
+    assert (await e.unlink(T))["restored"] == 1
+    assert (await _prod(mem, "5299999999999"))["active"] is True
+
+
+async def test_no_new_items_from_other_sources_when_erp_owns_the_catalog(erp, mem):
+    e, fake = erp
+    from app.repositories.pharmacy_catalog import PharmacyCatalogRepository
+    from app.services.commercial_systems import owns_catalog
+    assert await owns_catalog(T)
+    repo = PharmacyCatalogRepository(tenant_id=T)
+    r = await repo.upsert({"barcode": "5211111111111", "name": "Νέο χειροκίνητο", "source": "manual"})
+    assert r == {"ok": False, "error": "erp_managed_catalog"}
+    assert await _prod(mem, "5211111111111") is None
+    assert (await repo.copy_from("OTHER"))["error"] == "erp_managed_catalog"
+    assert (await repo.load_sample("OTHER"))["error"] == "erp_managed_catalog"
+    # «είδη» κλειστό στη ρύθμιση → ο κατάλογος είναι ξανά του φαρμακοποιού
+    await e.configure(T, company=1001, branch=1000, whouses=[1000], sync_items=False, sync_stock=False)
+    assert not await owns_catalog(T)
+    assert (await repo.upsert({"barcode": "5211111111111", "name": "Νέο", "source": "manual"}))["ok"]
+
+
+async def test_hdika_rx_prices_never_override_the_erp_but_flag_the_difference(erp, mem):
+    e, fake = erp
+    from app.services.ingestion.hdika_catalog import apply_rx_prices
+    await e.sync_tenant(T)
+    await mem["pharmacy_products"].update_one({"tenant_id": T, "barcode": "5200000000001"},
+                                              {"$set": {"type": "rx_medicine"}})
+    await mem["pharmacy_products"].insert_one({"tenant_id": T, "barcode": "2800000000001", "type": "rx_medicine",
+                                               "price_cents": 100, "active": True})
+    await mem["medicine_catalog"].insert_many([
+        {"barcode": "5200000000001", "retail_cents": 410, "wholesale_cents": 300},
+        {"barcode": "2800000000001", "retail_cents": 120, "wholesale_cents": 90}])
+    await apply_rx_prices(mem)
+    erp_item = await _prod(mem, "5200000000001")
+    assert erp_item["price_cents"] == 350 and erp_item["wholesale_cents"] == 210      # ό,τι λέει το ERP
+    assert erp_item["hdika_price_cents"] == 410                                        # μόνο ένδειξη
+    assert (await _prod(mem, "2800000000001"))["price_cents"] == 120                   # όχι-ERP: ως πριν
+    # το ERP διόρθωσε την τιμή → η ένδειξη φεύγει
+    await mem["pharmacy_products"].update_one({"tenant_id": T, "barcode": "5200000000001"},
+                                              {"$set": {"price_cents": 410}})
+    await apply_rx_prices(mem)
+    assert (await _prod(mem, "5200000000001"))["hdika_price_cents"] is None

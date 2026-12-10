@@ -347,7 +347,13 @@ async def _upsert_profarm_product(cl, col, repo, tenant_id: str, pid: str, ptype
     existing = await col.find_one({"tenant_id": tenant_id, "barcode": bc},
                                   {"image_id": 1, "type": 1, "profarm_pid": 1, "source": 1,
                                    "wholesale_cents": 1, "description_long": 1, "vat_rate": 1,
-                                   "price_cents": 1, "profarm_retail_cents": 1, "user_edited_at": 1})
+                                   "price_cents": 1, "profarm_retail_cents": 1, "user_edited_at": 1,
+                                   "erp_mtrl": 1, "erp_source": 1})
+    # ΜΙΑ ΠΗΓΗ ΑΛΗΘΕΙΑΣ: φαρμακείο με εμπορικό πρόγραμμα που ορίζει τον κατάλογο → η Profarm δεν φέρνει ΝΕΑ είδη
+    # (τα είδη τα ορίζει το ERP· βλ. services/commercial_systems.owns_catalog).
+    from app.services.commercial_systems import owns_catalog
+    if not existing and await owns_catalog(tenant_id):
+        return "skip", False, False
     image_id = None
     # Κατέβασε εικόνα ΜΟΝΟ αν το υπάρχον δεν έχει ήδη (αλλιώς άσκοπο 18s fetch που πετιέται).
     if d.get("image_url") and not (existing and existing.get("image_id")):
@@ -370,6 +376,19 @@ async def _upsert_profarm_product(cl, col, repo, tenant_id: str, pid: str, ptype
         # ΚΑΝΟΝΑΣ ΙΔΙΟΚΤΗΤΗ (20/10/2026): ΜΗ.ΣΥ.ΦΑ./παραφάρμακα/καλλυντικά → τιμές από Profarm·
         # ΣΥΝΤΑΓΟΓΡΑΦΟΥΜΕΝΑ → ΜΟΝΟ από ΗΔΥΚΑ (κρατική διατίμηση). Ένα rx που δέθηκε με Profarm (παλιά λήψη
         # φωτο) παίρνει το πολύ φωτογραφία — ποτέ τιμή, ΦΠΑ ή τύπο από τον προμηθευτή.
+        from app.repositories.pharmacy_catalog import is_erp
+        if is_erp(existing):
+            # Είδος του εμπορικού προγράμματος: τιμές/χονδρική/ΦΠΑ/τύπο/barcodes τα ορίζει ΜΟΝΟ το ERP. Η Profarm
+            # συμπληρώνει μόνο ό,τι λείπει από το ERP: φωτογραφία και περιγραφή.
+            keep = {"profarm_pid": pid, "profarm_synced_at": _now(), "profarm_price_checked_at": _now()}
+            if image_id and not existing.get("image_id"):
+                keep.update({"image_id": image_id, "photo_source": "profarm"})
+            if d.get("description") and not existing.get("description_long"):
+                keep["description_long"] = d["description"]
+            if len(keep) > 3:
+                keep["updated_at"] = _now()
+            await col.update_one({"_id": existing["_id"]}, {"$set": keep})
+            return ("enriched" if len(keep) > 3 else "skip"), bool(keep.get("image_id")), False
         if existing.get("type") == "rx_medicine":
             keep = {"profarm_pid": pid, "profarm_synced_at": _now(), "profarm_price_checked_at": _now()}
             if image_id and not existing.get("image_id"):

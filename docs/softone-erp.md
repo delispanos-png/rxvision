@@ -55,6 +55,22 @@
 None (Connect παραλείπει), `/warehouse/move` → 409 `erp_managed`, `set_flags(active)`/`delete` → `erp_managed`.
 Ο έτοιμος κατάλογος (λήξη `catalog_seed`) δεν σβήνει/κλειδώνει είδη με `erp_mtrl`.
 
+## Μία πηγή αλήθειας (10/12/2026, ADR-2026-12-10-e)
+`commercial_systems.owns_catalog(tenant)` = γέφυρα ρυθμισμένη με `sync_items`, ή πρόγραμμα API που έχει
+στείλει είδη. Όταν ισχύει:
+- **Profarm** (`profarm_service._upsert_profarm_product`, ίδιο σημείο για εισαγωγή και ανανέωση τιμών): σε
+  είδος `is_erp` γράφει μόνο σύνδεσμο Profarm + φωτογραφία/περιγραφή όπου λείπουν· ΝΕΟ είδος → `skip`.
+- **Νυχτερινός κατάλογος** (`catalog_sync`): δεν προσθέτει είδη (τα πεδία `ERP_OWNED` τα παρέλειπε ήδη).
+- **Τιμές ΗΔΥΚΑ** (`hdika_catalog.apply_rx_prices`): δεν γράφει τιμή/χονδρική σε είδος `is_erp`· όταν η
+  τιμή διαφέρει κρατά `hdika_price_cents` (ένδειξη «⚠ ΗΔΥΚΑ» στην Αποθήκη), αλλιώς `None`.
+- **Χειροκίνητα/Excel/XML/ενεργοποίηση ΗΔΥΚΑ/έτοιμος κατάλογος/δείγμα** (`PharmacyCatalogRepository.upsert`,
+  `copy_from`, `load_sample`): νέο είδος → `erp_managed_catalog`.
+- **Απόσυρση**: μετά από ΠΛΗΡΗ, μη-κενή λίστα ειδών, ό,τι ενεργό δεν ανήκει στο ERP → `active=False`,
+  `erp_retired=True` (`retire_foreign_items`). Επαναφορά (`restore_retired`) σε αποσύνδεση, αλλαγή
+  προγράμματος ή `sync_items=False`. Αν το είδος μπει στο ERP με ίδιο barcode, το `apply_items` το δένει
+  και σβήνει το σημάδι. Επεξεργασία από τον φαρμακοποιό ΔΕΝ το ξαναζωντανεύει.
+- Για προγράμματα μέσω API δεν υπάρχει ακόμη «πλήρης λίστα» → δεν γίνεται απόσυρση (μόνο τα υπόλοιπα).
+
 ## Endpoints (adminpanel, RBAC στο `platform_rbac._ADMIN`)
 `GET/POST /admin/softone-erp/connections` · `PUT/DELETE …/{id}` · `POST …/{id}/test` (integrations:*)
 `GET/PUT/PATCH/DELETE /admin/tenants/{id}/softone-erp` · `POST …/params` · `POST …/sync?full=` (tenants:credentials)

@@ -38,6 +38,8 @@ type Item = {
   supplier?: string | null; location?: string | null; batch?: string | null; expiry?: string | null;
   active?: boolean; for_sale?: boolean; image_id?: string | null; photo_url?: string | null;
   origin?: string | null; catalog_locked?: boolean;
+  /** Κρατική τιμή ΗΔΥΚΑ, όταν διαφέρει από την τιμή του εμπορικού προγράμματος (μόνο ένδειξη). */
+  hdika_price_cents?: number | null;
   // SoftOne ERP του φαρμακείου: όνομα/τιμές/ΦΠΑ/απόθεμα/ενεργό έρχονται ΜΟΝΟ από εκεί (κλειδωμένα εδώ)
   erp_mtrl?: number | null; erp_unit?: string | null; erp_source?: string | null; erp_stock_free?: boolean;
   erp_stock?: { stock: number; reserved: number; available: number } | null;
@@ -59,7 +61,9 @@ type ErpStatus = { enabled: boolean; set_up?: boolean; company_name?: string | n
   last_ok_at?: string | null; last_run_at?: string | null; ok?: boolean | null; error?: string | null };
 type WH = { items: Item[]; total: number; summary: Summary; suppliers?: string[]; my_suppliers?: string[] | null; erp?: ErpStatus | null;
   /** Εμπορικό πρόγραμμα του φαρμακείου (adminpanel) — όνομα για τις ενδείξεις κλειδώματος. */
-  erp_system?: { id: string; name: string; method: string } | null };
+  erp_system?: { id: string; name: string; method: string } | null;
+  /** Τον κατάλογο τον ορίζει το εμπορικό πρόγραμμα: νέα είδη μπαίνουν μόνο από εκεί. */
+  erp_catalog?: boolean };
 /** Είδος που ανήκει στο εμπορικό πρόγραμμα (γέφυρα SoftOne ή μέσω API): όνομα/τιμές/ΦΠΑ/απόθεμα κλειδωμένα. */
 const erpOwned = (r: Item) => r.erp_mtrl != null || !!r.erp_source;
 /** Το ΑΠΟΘΕΜΑ το ορίζει το πρόγραμμα; Όχι αν ο φαρμακοποιός έκλεισε τον συγχρονισμό αποθέματος. */
@@ -223,7 +227,10 @@ export default function WarehousePage() {
       return <span className={`inline-flex items-center gap-1 font-semibold ${lowS ? "text-amber-600" : "text-slate-700 dark:text-slate-200"}`}>{lowS && <AlertTriangle className="h-3 w-3" />}{fmtNum(r.stock_qty)}<span className="text-[10px] font-normal text-slate-400">/{r.min_stock ?? 0}</span></span>;
     } },
     { key: "cost", header: t("Κόστος", "Cost"), align: "right", sortValue: (r) => r.wholesale_cents ?? 0, render: (r) => r.wholesale_cents ? fmtEur(r.wholesale_cents) : "—" },
-    { key: "price", header: t("Λιανική", "Retail"), align: "right", sortValue: (r) => r.price_cents, render: (r) => <span>{fmtEur(r.price_cents)}{margin(r) != null && <span className="ml-1 text-[10px] text-emerald-600">+{margin(r)}%</span>}</span> },
+    { key: "price", header: t("Λιανική", "Retail"), align: "right", sortValue: (r) => r.price_cents, render: (r) => <span>{fmtEur(r.price_cents)}{margin(r) != null && <span className="ml-1 text-[10px] text-emerald-600">+{margin(r)}%</span>}
+      {r.hdika_price_cents != null && r.hdika_price_cents !== r.price_cents && (
+        <span className="block text-[10px] font-semibold text-amber-700" title={t(`Η κρατική τιμή (ΗΔΥΚΑ) είναι ${fmtEur(r.hdika_price_cents)}. Η τιμή έρχεται από το ${sysName}· διόρθωσέ την εκεί.`, `The state price (ΗΔΥΚΑ) is ${fmtEur(r.hdika_price_cents)}. The price comes from ${sysName}; fix it there.`)}>
+          ⚠ {t("ΗΔΥΚΑ", "ΗΔΥΚΑ")}: {fmtEur(r.hdika_price_cents)}</span>)}</span> },
     { key: "value", header: t("Αξία", "Value"), align: "right", hideOnMobile: true, sortValue: (r) => r.stock_qty * (r.wholesale_cents ?? 0), render: (r) => <span className="text-slate-500">{fmtEur(r.stock_qty * (r.wholesale_cents ?? 0))}</span> },
     { key: "supplier", header: t("Προμηθευτής / Θέση", "Supplier / Location"), render: (r) => {
       const others = (r.suppliers ?? []).filter((x) => x.name !== r.supplier);
@@ -277,7 +284,9 @@ export default function WarehousePage() {
         </div>
         <div className="flex items-center gap-2">
           <button onClick={() => setImp(true)} className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"><FileSpreadsheet className="h-4 w-4 text-emerald-600" /> {t("Εισαγωγή Excel/CSV", "Import Excel/CSV")}</button>
-          <button onClick={() => setEdit({ barcode: "", name: "", type: "parapharmacy", price_cents: 0, stock_qty: 0, active: true, for_sale: false })} className="inline-flex items-center gap-1.5 rounded-xl bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700"><Plus className="h-4 w-4" /> {t("Νέο είδος", "New item")}</button>
+          <button onClick={() => list.data?.erp_catalog
+            ? appAlert(t(`Τα είδη σου έρχονται από το ${sysName}. Πρόσθεσε το νέο είδος εκεί και θα εμφανιστεί εδώ μόνο του.`, `Your items come from ${sysName}. Add the new item there and it will appear here automatically.`))
+            : setEdit({ barcode: "", name: "", type: "parapharmacy", price_cents: 0, stock_qty: 0, active: true, for_sale: false })} className="inline-flex items-center gap-1.5 rounded-xl bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700"><Plus className="h-4 w-4" /> {t("Νέο είδος", "New item")}</button>
         </div>
       </div>
 
@@ -578,11 +587,15 @@ function EditModal({ item, t, sysName, onClose, onDone }: { item: Item; t: (a: s
     if (!f.barcode.trim() || !f.name.trim()) { await appAlert(t("Barcode & όνομα υποχρεωτικά.", "Barcode & name required.")); return; }
     setBusy(true);
     try {
-      await api("/catalog", { method: "POST", body: JSON.stringify({
+      const r = await api<{ ok: boolean; error?: string }>("/catalog", { method: "POST", body: JSON.stringify({
         ...f, vat_rate: f.vat_rate ?? defVat,   // ό,τι δείχνει η φόρμα = ό,τι αποθηκεύεται (όχι το 6% του backend)
         price_cents: Math.round(f.price_eur * 100) || 0, wholesale_cents: Math.round(f.cost_eur * 100) || 0,
         barcodes: bcText.split(/[,\s]+/).map((x) => x.trim()).filter(Boolean),
       }) });
+      if (r && r.ok === false && r.error === "erp_managed_catalog") {
+        await appAlert(t(`Τα είδη σου έρχονται από το ${sysName}. Πρόσθεσε το είδος εκεί και θα εμφανιστεί εδώ μόνο του.`, `Your items come from ${sysName}. Add the item there and it will appear here automatically.`));
+        setBusy(false); return;
+      }
       onDone();
     } catch { await appAlert(t("Αποτυχία αποθήκευσης.", "Save failed.")); }
     setBusy(false);

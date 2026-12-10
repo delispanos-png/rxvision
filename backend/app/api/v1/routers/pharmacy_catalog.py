@@ -313,12 +313,14 @@ async def warehouse(q: str = "", type: str | None = None, low_stock: bool = Fals
                 it["supplier"] = None
         sups = [x for x in sups if x in (mine or [])]
         res["my_suppliers"] = mine
-    from app.services.commercial_systems import tenant_system
+    from app.services.commercial_systems import owns_catalog, tenant_system
     from app.services.softone_erp import warehouse_status
     sysd = await tenant_system(ctx.tenant_id)
     return {**res, "summary": await repo.warehouse_summary(), "suppliers": sups,
             "erp": await warehouse_status(ctx.tenant_id),
-            "erp_system": {k: sysd[k] for k in ("id", "name", "method")} if sysd else None}
+            "erp_system": {k: sysd[k] for k in ("id", "name", "method")} if sysd else None,
+            # τον κατάλογο τον ορίζει το πρόγραμμα → νέα είδη μόνο από εκεί
+            "erp_catalog": await owns_catalog(ctx.tenant_id)}
 
 
 class FlagsIn(BaseModel):

@@ -343,6 +343,9 @@ async def configure(tenant_id: str, *, company: int, branch: int, whouses: list[
         patch.update(_RESET)
     await _set_state(tenant_id, patch)
     await _apply_stock_ownership(tenant_id, bool(sync_stock))
+    if not sync_items:   # τα είδη δεν έρχονται πια από το ERP → όσα αποσύραμε επιστρέφουν
+        from app.services.commercial_systems import restore_retired
+        await restore_retired(tenant_id)
     return await state(tenant_id)
 
 
@@ -365,7 +368,9 @@ async def unlink(tenant_id: str) -> dict:
         {"erp_mtrl": {"$exists": True}}, {"$unset": {"erp_mtrl": "", "erp_stock": "", "erp_wh": "",
                                                      "erp_stock_free": ""}})
     await shared_db()["tenants"].update_one({"_id": tenant_id}, {"$unset": {STATE: ""}})
-    return {"ok": True, "released": getattr(res, "modified_count", 0)}
+    from app.services.commercial_systems import restore_retired
+    restored = await restore_retired(tenant_id)
+    return {"ok": True, "released": getattr(res, "modified_count", 0), "restored": restored}
 
 
 async def set_enabled(tenant_id: str, enabled: bool) -> None:
@@ -485,7 +490,9 @@ async def apply_items(tenant_id: str, rows: list[dict], *, stock_owned: bool = T
             # Το υπάρχον barcode του είδους μένει κλειδί· ό,τι άλλο έχει το ERP γίνεται εναλλακτικό.
             fields["barcodes"] = [b for b in [primary, *alts] if b != cur["barcode"]]
             fields["updated_at"] = _now()
-            jobs.append(repo.update_one({"barcode": cur["barcode"]}, {"$set": fields}))
+            # Αποσυρμένο είδος που εμφανίστηκε στο ERP: ξαναζωντανεύει (το `active` το ορίζει πια το ERP).
+            jobs.append(repo.update_one({"barcode": cur["barcode"]},
+                                        {"$set": fields, "$unset": {"erp_retired": ""}}))
             stats["updated"] += 1
             continue
         if not fields["active"]:
@@ -574,6 +581,9 @@ async def sync_items(tenant_id: str, client: httpx.AsyncClient, conn: dict, st: 
             {"erp_mtrl": {"$type": "int", "$nin": sorted(seen)}, "active": {"$ne": False}},
             {"$set": {"active": False, "updated_at": _now()}})
         tot["deactivated"] = getattr(res, "modified_count", 0)
+        # ΜΙΑ ΠΗΓΗ ΑΛΗΘΕΙΑΣ: ό,τι δεν υπάρχει στο ERP (Profarm/χειροκίνητα/XML) αποσύρεται — αναστρέψιμα.
+        from app.services.commercial_systems import retire_foreign_items
+        tot["retired"] = await retire_foreign_items(tenant_id)
     await _set_state(tenant_id, {"items_last_sync": started})
     return {**tot, "full": not since}
 
@@ -665,10 +675,12 @@ async def _kinds(tenant_id: str, rows: list[dict]) -> dict[int, str]:
 async def sync_sales(tenant_id: str, client: httpx.AsyncClient, conn: dict, st: dict, *,
                      nightly: bool = False) -> dict:
     """Παραστατικά πώλησης → `pos_sales` (ίδιο σημείο εγγραφής με το Partner API).
-    Πρώτη φορά: ιστορικό από 1/1 του προηγούμενου έτους. Μετά: `timestamp`. Νύχτα: + έλεγχος 7 ημερών."""
+    Πρώτη φορά: ιστορικό από την αρχή του παραθύρου δεδομένων του φαρμακείου — ΙΔΙΑ περίοδος με τις
+    συνταγές ΗΔΥΚΑ (`pos_sales.window_start`). Μετά: `timestamp`. Νύχτα: + έλεγχος 7 ημερών."""
     from app.services import pos_sales
     since = st.get("sales_last_sync")
-    tot = {"fetched": 0, "accepted": 0, "updated": 0, "duplicate": 0}
+    window = await pos_sales.window_start(tenant_id)
+    tot = {"fetched": 0, "accepted": 0, "updated": 0, "duplicate": 0, "out_of_window": 0}
 
     async def page(rows: list[dict]) -> None:
         tot["fetched"] += len(rows)
@@ -677,7 +689,7 @@ async def sync_sales(tenant_id: str, client: httpx.AsyncClient, conn: dict, st: 
             sale = sale_of(r, kinds)
             if sale is None:
                 continue
-            res = await pos_sales.upsert(tenant_id, sale, source=ORIGIN)
+            res = await pos_sales.upsert(tenant_id, sale, source=ORIGIN, since=window)
             tot[res["status"]] += 1
 
     if since:
@@ -689,7 +701,7 @@ async def sync_sales(tenant_id: str, client: httpx.AsyncClient, conn: dict, st: 
     # ΙΣΤΟΡΙΚΟ ανά μήνα, με πρόοδο στη βάση: ένα timeout δεν ξαναρχίζει ποτέ από την αρχή. Το `timestamp`
     # μετά το ιστορικό = ώρα του ERP στην ΑΡΧΗ του (ό,τι άλλαξε στο μεταξύ ξανάρχεται).
     today = _now().astimezone(_ATHENS).date()
-    nxt = st.get("sales_backfill_next") or f"{today.year - 1}-01-01"
+    nxt = st.get("sales_backfill_next") or f"{window:%Y-%m}-01"
     started_at = st.get("sales_backfill_started")
     y, m = int(nxt[:4]), int(nxt[5:7])
     for _ in range(SALES_BACKFILL_MONTHS):

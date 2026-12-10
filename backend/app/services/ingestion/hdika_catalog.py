@@ -294,13 +294,22 @@ async def apply_rx_prices(db) -> int:
     # ΜΟΝΟ ελληνικές: οι κρατικές τιμές της ΗΔΥΚΑ δεν ισχύουν στην Κύπρο (εκεί: PharmacyOne/ΟΑΥ)
     cy = {t["_id"] async for t in db["tenants"].find({"country": "CY"}, {"_id": 1})}
     tids = [t for t in tids if t not in cy]
+    from app.repositories.pharmacy_catalog import is_erp
     for tid in tids:
         ops: list[tuple] = []
         async for p in db["pharmacy_products"].find(
                 {"tenant_id": tid, "type": "rx_medicine"},
-                {"barcode": 1, "price_cents": 1, "wholesale_cents": 1}):
+                {"barcode": 1, "price_cents": 1, "wholesale_cents": 1, "erp_mtrl": 1, "erp_source": 1,
+                 "hdika_price_cents": 1}):
             retail, wholesale = prices.get(p.get("barcode"), (0, 0))
             if retail <= 0:
+                continue
+            if is_erp(p):
+                # ΜΙΑ ΠΗΓΗ ΑΛΗΘΕΙΑΣ: την τιμή την ορίζει το εμπορικό πρόγραμμα. Δεν τη διορθώνουμε· κρατάμε την
+                # κρατική όταν διαφέρει (`hdika_price_cents`), ώστε η Αποθήκη να δείξει «το ERP έχει άλλη τιμή».
+                want = retail if p.get("price_cents") != retail else None
+                if p.get("hdika_price_cents") != want:
+                    ops.append((p["_id"], {"hdika_price_cents": want, "hdika_price_at": now}))
                 continue
             upd = {}
             if p.get("price_cents") != retail:

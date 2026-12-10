@@ -402,6 +402,14 @@ class PharmacyCatalogRepository(BaseRepository):
             if k not in data:
                 doc.pop(k, None)
         cur = await self.find_one({"barcode": bc}) or {}
+        if not cur:
+            # ΜΙΑ ΠΗΓΗ ΑΛΗΘΕΙΑΣ: όταν τον κατάλογο τον ορίζει το εμπορικό πρόγραμμα, νέα είδη μπαίνουν ΜΟΝΟ
+            # από εκεί (χειροκίνητη προσθήκη και εισαγωγή Excel/XML περνούν από εδώ).
+            from app.services.commercial_systems import owns_catalog
+            if await owns_catalog(self.tenant_id, self._db):
+                return {"ok": False, "error": "erp_managed_catalog"}
+        if cur.get("erp_retired"):
+            doc["active"] = False   # δεν υπάρχει στο ERP: ζωντανεύει μόνο αν μπει εκεί (όχι με επεξεργασία)
         if cur.get("catalog_locked"):
             # κλειδωμένο είδος έτοιμου καταλόγου: φαίνεται, αλλά δεν ξαναμπαίνει σε χρήση με επεξεργασία
             doc["active"], doc["for_sale"] = False, False
@@ -609,6 +617,9 @@ class PharmacyCatalogRepository(BaseRepository):
         Idempotent ανά barcode: υπάρχον barcode στο target → skip (ή overwrite)."""
         if not source_tenant or source_tenant == self.tenant_id:
             return {"ok": False, "error": "bad_source"}
+        from app.services.commercial_systems import owns_catalog
+        if await owns_catalog(self.tenant_id, self._db):   # μία πηγή αλήθειας: νέα είδη μόνο από το εμπορικό πρόγραμμα
+            return {"ok": False, "error": "erp_managed_catalog"}
         col = self._db["pharmacy_products"]
         q = self._seed_filter(source_tenant, types, categories)
         if dry_run:
@@ -658,6 +669,9 @@ class PharmacyCatalogRepository(BaseRepository):
         """
         if not source_tenant or source_tenant == self.tenant_id:
             return {"ok": False, "error": "bad_source"}
+        from app.services.commercial_systems import owns_catalog
+        if await owns_catalog(self.tenant_id, self._db):   # μία πηγή αλήθειας: νέα είδη μόνο από το εμπορικό πρόγραμμα
+            return {"ok": False, "error": "erp_managed_catalog"}
         col = self._db["pharmacy_products"]
         n = max(1, min(int(per_category), 50))
         rows = await col.aggregate([
@@ -879,8 +893,10 @@ class PharmacyCatalogRepository(BaseRepository):
                     data.pop(k, None)
             if not for_sale:
                 data.pop("for_sale", None)   # μη το σβήνεις αν ξανα-εισάγεις (κράτα το ήδη υπάρχον)
-            await self.upsert(data)
-            imported += 1
+            if (await self.upsert(data)).get("ok"):   # π.χ. erp_managed_catalog → δεν μετρά ως εισαγωγή
+                imported += 1
+            else:
+                skipped += 1
         return {"ok": True, "imported": imported, "skipped": skipped, "rows": len(rows)}
 
     async def categories(self) -> list[str]:
@@ -1052,7 +1068,7 @@ class PharmacyCatalogRepository(BaseRepository):
             bc = m.get("barcode")
             if not bc:
                 continue
-            await self.upsert({
+            r = await self.upsert({
                 "barcode": bc, "name": m.get("full_name") or m.get("name"),
                 "price_cents": m.get("retail_cents") or 0,
                 "wholesale_cents": m.get("wholesale_cents") or 0, "is_fyk": bool(m.get("high_cost")),
@@ -1060,7 +1076,7 @@ class PharmacyCatalogRepository(BaseRepository):
                 "type": ptype, "category": m.get("sale_category") or medicine_category(m.get("atc")),
                 "stock_qty": max(0, int(stock_qty or 0)), "source": "hdika", "active": True,
             })
-            n += 1
+            n += 1 if r.get("ok") else 0   # κατάλογος εμπορικού προγράμματος: νέα είδη μόνο από εκεί
         return {"ok": True, "activated": n}
 
     async def import_xml(self, content: bytes | str, *, row_tag: str, mapping: dict,
@@ -1091,7 +1107,7 @@ class PharmacyCatalogRepository(BaseRepository):
                 continue
             ptype = field(row, "type")
             ptype = ptype if ptype in TYPES else default_type
-            await self.upsert({
+            r = await self.upsert({
                 "barcode": bc, "name": field(row, "name"),
                 "description_short": field(row, "description_short"),
                 "description_long": field(row, "description"),
@@ -1100,7 +1116,10 @@ class PharmacyCatalogRepository(BaseRepository):
                 "category": field(row, "category"), "photo_url": field(row, "photo"),
                 "type": ptype, "discount_pct": _int(field(row, "discount")) or 0, "source": "xml",
             })
-            imported += 1
+            if r.get("ok"):
+                imported += 1
+            else:
+                skipped += 1
         return {"ok": True, "imported": imported, "skipped": skipped, "rows": len(rows)}
 
 

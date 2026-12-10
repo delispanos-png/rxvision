@@ -132,10 +132,16 @@ async def run_for_tenant(tenant_id: str, *, dry_run: bool = False, full: bool = 
             del pending[:_PARALLEL]
             await asyncio.gather(*(repo.update_one({"barcode": b}, {"$set": pt}) for b, pt in part))
 
+    # ΜΙΑ ΠΗΓΗ ΑΛΗΘΕΙΑΣ: αν τον κατάλογο τον ορίζει το εμπορικό πρόγραμμα, δεν προσθέτουμε είδη (μόνο
+    # συμπληρώνουμε περιγραφικά σε όσα έχει ήδη — βλ. services/commercial_systems.owns_catalog).
+    from app.services.commercial_systems import owns_catalog
+    erp_catalog = await owns_catalog(tenant_id)
     async for p, changed_at in source():
         bc = str(p.get("barcode"))
         src = {k: v for k, v in p.items() if k not in _NEVER}
         if bc not in mine:
+            if erp_catalog:
+                continue
             if dry_run:
                 added += 1
                 continue

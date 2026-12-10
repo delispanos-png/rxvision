@@ -90,3 +90,27 @@ async def test_prescription_medicine_never_takes_supplier_prices():
     await pf._upsert_profarm_product(_Client(), col, _Repo(), "T", "29891", "otc_medicine", force=True)
     p = await col.find_one({"barcode": "2801960303013"})
     assert p["type"] == "rx_medicine" and p["price_cents"] == 2149 and p["wholesale_cents"] == 1500
+
+
+async def test_commercial_system_item_takes_only_photo_and_description_from_profarm():
+    """Μία πηγή αλήθειας (10/12/2026): είδος του εμπορικού προγράμματος → τιμές/ΦΠΑ/τύπος/barcodes μόνο από
+    το ERP· η Profarm συμπληρώνει μόνο ό,τι λείπει (περιγραφή, φωτογραφία)."""
+    col = await _col({"type": "parapharmacy", "price_cents": 1999, "wholesale_cents": 1400, "vat_rate": 24,
+                      "erp_mtrl": 77, "profarm_pid": "29891", "barcodes": ["X1"]})
+    res, _, _ = await pf._upsert_profarm_product(_Client(), col, _Repo(), "T", "29891", "otc_medicine", force=True)
+    p = await col.find_one({"barcode": "2801960303013"})
+    assert (p["price_cents"], p["wholesale_cents"], p["vat_rate"], p["type"], p["barcodes"]) == (
+        1999, 1400, 24, "parapharmacy", ["X1"])
+    assert "profarm_retail_cents" not in p and res == "skip"   # η σελίδα δεν έχει περιγραφή/φωτο εδώ
+
+
+async def test_no_new_items_from_profarm_when_the_erp_owns_the_catalog(monkeypatch):
+    import app.services.commercial_systems as cs
+    db = AsyncMongoMockClient()["pf_prices_new"]
+
+    async def owns(_tid):
+        return True
+    monkeypatch.setattr(cs, "owns_catalog", owns)
+    res, _, _ = await pf._upsert_profarm_product(_Client(), db["pharmacy_products"], _Repo(), "T", "29891",
+                                                 "otc_medicine", force=True)
+    assert res == "skip" and await db["pharmacy_products"].count_documents({}) == 0

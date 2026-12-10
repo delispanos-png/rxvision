@@ -423,6 +423,7 @@ async def sales(
     counts = {"accepted": 0, "updated": 0, "duplicate": 0}
     points_credited = points_cents = 0
     rejected: list[dict] = []
+    since = await pos_sales.window_start(ctx.tenant_id)   # ίδιο παράθυρο με τις συνταγές ΗΔΥΚΑ
     for sale in batch:
         if not sale.lines:
             rejected.append({"external_id": sale.external_id, "reason": "no_lines",
@@ -430,7 +431,13 @@ async def sales(
             continue
         # ΕΝΑ σημείο εγγραφής για API και γέφυρα SoftOne (services/pos_sales.py): ίδιο external_id με ίδιο
         # περιεχόμενο → duplicate· με διαφορετικό → updated (η νεότερη εκδοχή αντικαθιστά)· πόντοι μία φορά.
-        r = await pos_sales.upsert(ctx.tenant_id, sale.model_dump(), source="partner_api", api_key_id=ctx.key_id)
+        r = await pos_sales.upsert(ctx.tenant_id, sale.model_dump(), source="partner_api", api_key_id=ctx.key_id,
+                                   since=since)
+        if r["status"] == "out_of_window":
+            rejected.append({"external_id": sale.external_id, "reason": "before_data_window",
+                             "message": f"Sales before {since:%Y-%m-%d} are outside the pharmacy's data window "
+                                        "(the same period as its prescription data) and are not stored."})
+            continue
         counts[r["status"]] += 1
         if r["loyalty_cents"]:
             points_credited += 1

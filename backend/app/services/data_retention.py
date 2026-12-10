@@ -163,7 +163,7 @@ async def purge_old(db=None, *, dry_run: bool = False) -> dict:
     _SAFETY_FRACTION = 0.25
     _SAFETY_MIN_TOTAL = 200
     per: list[dict] = []
-    tot_exec = tot_item = 0
+    tot_exec = tot_item = tot_sales = 0
     async for t in db["tenants"].find({}, {"_id": 1, "name": 1, "retention_months": 1}):
         tid = t["_id"]
         months = clamp_months(t.get("retention_months") or DEFAULT_RETENTION_MONTHS)
@@ -188,10 +188,18 @@ async def purge_old(db=None, *, dry_run: bool = False) -> dict:
                 # items ΠΡΩΤΑ (τα «παιδιά»), μετά οι εκτελέσεις — αν διακοπεί, δεν μένουν ορφανά items
                 await _batched_delete(db["prescription_items"], q)
                 await _purge_executions(db, tid, q)
-        if n_exec or n_item:
+        # Ελεύθερες πωλήσεις: ΙΔΙΟ παράθυρο με τις συνταγές (services/pos_sales.py) — ό,τι βγήκε από αυτό
+        # φεύγει μαζί τους, ώστε οι δύο σειρές δεδομένων να καλύπτουν πάντα την ίδια περίοδο.
+        qs = {"tenant_id": tid, "sold_at": {"$lt": cutoff}}
+        n_sales = await db["pos_sales"].count_documents(qs)   # tenant-ok: scoped by tenant_id
+        if n_sales and not dry_run and not guarded:
+            await _batched_delete(db["pos_sales"], qs)
+        if n_exec or n_item or n_sales:
             per.append({"tenant_id": str(tid), "name": t.get("name"), "months": months,
                         "cutoff": cutoff.date().isoformat(), "executions": n_exec, "items": n_item,
-                        "guarded": guarded})
+                        "pos_sales": n_sales, "guarded": guarded})
         tot_exec += 0 if guarded else n_exec
         tot_item += 0 if guarded else n_item
-    return {"deleted": not dry_run, "executions": tot_exec, "items": tot_item, "per_tenant": per}
+        tot_sales += 0 if guarded else n_sales
+    return {"deleted": not dry_run, "executions": tot_exec, "items": tot_item, "pos_sales": tot_sales,
+            "per_tenant": per}
