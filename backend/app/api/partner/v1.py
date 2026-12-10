@@ -12,7 +12,6 @@ import logging
 from datetime import datetime, timezone
 
 from bson import ObjectId
-from pymongo.errors import DuplicateKeyError
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 
 from app.api.partner.deps import (PartnerContext, get_partner, require, require_module,
@@ -22,7 +21,7 @@ from app.api.partner.schemas import (Advise, AdviseIn, ApiError, CustomerLink, C
                                      Execution, Interaction, InteractionCheck, InteractionCheckIn,
                                      LoyaltyCard, LoyaltyConfig, LoyaltyEnrollIn, LoyaltyRedeem,
                                      LoyaltyRedeemIn, LoyaltyReward, Order, Page, Ping, Product,
-                                     SaleIn, StockItem, StockMovementIn)
+                                     SaleIn, StockItem, StockMovementIn, ItemIn)
 from app.api.partner.app import API_VERSION
 from app.core.db import shared_db
 
@@ -225,8 +224,11 @@ async def stock_movements(
     movements: list[StockMovementIn] = Body(..., max_length=200),
     ctx: PartnerContext = Depends(require_scope("stock:write")),
 ) -> dict:
+    from app.services import commercial_systems
     KINDS = {"receipt": 1, "sale": -1, "withdrawal": -1, "count": 0}
     db = shared_db()
+    sysd = await commercial_systems.tenant_system(ctx.tenant_id)
+    api_system = sysd["id"] if sysd else None
     ok = 0
     rejected: list[dict] = []
     for m in movements:
@@ -240,6 +242,13 @@ async def stock_movements(
         if not prod:
             rejected.append({"barcode": m.barcode, "reason": "unknown_barcode",
                              "message": "This product is not in the pharmacy's catalogue."})
+            continue
+        # ΚΛΕΙΔΩΜΑ (ίδιος κανόνας με την Αποθήκη): απόθεμα είδους που ανήκει στη γέφυρα SoftOne ή σε ΑΛΛΟ
+        # εμπορικό πρόγραμμα το ορίζει ΜΟΝΟ εκείνο — αλλιώς δύο πηγές θα «πάλευαν» για τον ίδιο αριθμό.
+        if commercial_systems.stock_owner_block(prod, api_system) is not None:
+            rejected.append({"barcode": m.barcode, "reason": "erp_managed",
+                             "message": "Stock for this product is managed by the pharmacy's commercial "
+                                        "system; it cannot be changed through this key."})
             continue
         qty = abs(int(m.quantity))
         when = m.occurred_at or datetime.now(tz=timezone.utc)
@@ -353,9 +362,15 @@ just the reimbursed part.
 > tagged with `kind`. Reimbursement, ΕΟΠΥΥ and dispensing figures stay exactly as they are.
 
 ### Deduplication — retries are always safe
-Every sale carries **your** `external_id`. Sending the same one twice never creates a duplicate;
-the second call reports it as `duplicate` and changes nothing. So if a network call times out,
+Every sale carries **your** `external_id`. Sending the same one twice never creates a duplicate:
+an **identical** resend is reported as `duplicate` and changes nothing. So if a network call times out,
 **just send it again** — you never need to reconcile by hand.
+
+### Corrections and cancellations
+- Receipt **corrected** in your system → send it again with the **same** `external_id` and the full new
+  content. The newer version replaces the old one (reported as `updated`).
+- Receipt **cancelled** → send it again with `"cancelled": true`. It stays on record, out of every total.
+- Loyalty points are credited once, on the first version; a correction never credits again.
 
 ### How to use it
 Send a batch (up to 500 sales) whenever it suits you: after each sale, every few minutes, or once
@@ -404,9 +419,8 @@ async def sales(
     batch: list[SaleIn] = Body(..., max_length=500),
     ctx: PartnerContext = Depends(require_scope("sales:write")),
 ) -> dict:
-    from app.services import partner_customers
-    db = shared_db()
-    accepted = duplicate = 0
+    from app.services import pos_sales
+    counts = {"accepted": 0, "updated": 0, "duplicate": 0}
     points_credited = points_cents = 0
     rejected: list[dict] = []
     for sale in batch:
@@ -414,80 +428,83 @@ async def sales(
             rejected.append({"external_id": sale.external_id, "reason": "no_lines",
                              "message": "A sale must have at least one line."})
             continue
-        # ΙΔΕΜΠΟΤΕΝΤΙΚΟ: το ζεύγος (tenant, external_id) είναι μοναδικό. Χωρίς αυτό, ένα timeout
-        # στον συνεργάτη θα παρήγαγε διπλές πωλήσεις — δηλαδή ψεύτικο τζίρο στα δικά μας νούμερα.
-        if await db["pos_sales"].find_one(
-                {"tenant_id": ctx.tenant_id, "external_id": sale.external_id}, {"_id": 1}):
-            duplicate += 1
-            continue
-        computed = sum(l.quantity * l.unit_price_cents - l.discount_cents for l in sale.lines)
-        doc = {
-            "tenant_id": ctx.tenant_id,
-            "external_id": sale.external_id,
-            "sold_at": sale.sold_at,
-            "total_cents": sale.total_cents if sale.total_cents is not None else computed,
-            "computed_cents": computed,
-            "total_mismatch": bool(sale.total_cents is not None and sale.total_cents != computed),
-            "payment_method": sale.payment_method,
-            "operator": sale.operator,
-            "till": sale.till,
-            "customer_ref": sale.customer_ref,
-            "lines": [{
-                "barcode": l.barcode.strip(), "quantity": l.quantity,
-                "unit_price_cents": l.unit_price_cents, "discount_cents": l.discount_cents,
-                "vat_pct": l.vat_pct, "kind": l.kind,
-                "line_total_cents": l.quantity * l.unit_price_cents - l.discount_cents,
-            } for l in sale.lines],
-            "source": "partner_api",
-            "api_key_id": ctx.key_id,
-            "received_at": datetime.now(tz=timezone.utc),
-        }
-        try:
-            # `tenant_id` ΡΗΤΑ και στην κλήση (είναι ήδη στο doc): η απομόνωση πρέπει να
-            # φαίνεται στο σημείο της εγγραφής, ώστε ούτε μελλοντική αναδιάταξη του `doc`
-            # ούτε ο αυτόματος έλεγχος να μπορούν να τη χάσουν.
-            await db["pos_sales"].insert_one({**doc, "tenant_id": ctx.tenant_id})
-            accepted += 1
-            # ── ΠΙΣΤΟΤΗΤΑ: το καλάθι πιστώνει πόντους μόνο του ─────────────────────────────
-            # ΓΙΑΤΙ ΕΔΩ ΚΑΙ ΟΧΙ ΣΕ ΞΕΧΩΡΙΣΤΗ ΚΛΗΣΗ: αν ο συνεργάτης έπρεπε να καλέσει δεύτερο
-            # endpoint για τους πόντους, κάποιοι δεν θα το έκαναν ποτέ — και ο πελάτης θα
-            # ρωτούσε «γιατί δεν πήρα πόντους». Ένα αίτημα, ένα σωστό αποτέλεσμα.
-            #
-            # ΜΟΝΟ ΜΗ-ΣΥΝΤΑΓΟΓΡΑΦΟΥΜΕΝΑ: τα rx έχουν κρατική διατίμηση (ίδιος κανόνας με την
-            # έκπτωση καλαθιού στην πύλη). ΙΔΕΜΠΟΤΕΝΤΙΚΟ μέσω του external_id: η επανάληψη μιας
-            # πώλησης δεν ξαναπιστώνει ποτέ.
-            #
-            # ΠΟΤΕ ΔΕΝ ΧΑΛΑΕΙ ΤΗΝ ΠΩΛΗΣΗ: η πώληση είναι ήδη αποθηκευμένη. Αν η πίστωση
-            # αποτύχει, το λέμε στην απάντηση — δεν πετάμε σφάλμα που θα έκανε τον συνεργάτη να
-            # ξαναστείλει ένα καλάθι που μπήκε κανονικά.
-            if sale.customer_ref:
-                try:
-                    # Loyalty v3 (03/12/2026): ΕΝΑ σημείο απόφασης — services/loyalty_program.process_sale.
-                    # «Μόνο εκτελέσεις» → το παλιό «% στο ταμείο» (μη-συνταγογραφούμενα)· «+ ελεύθερες
-                    # πωλήσεις» → μηχανή προσφορών (φάρμακα μόνο αν το επέλεξε ο φαρμακοποιός).
-                    ref = await partner_customers.patient_ref_for(ctx.tenant_id, sale.customer_ref)
-                    if ref:
-                        from app.services import loyalty_program
-                        r = await loyalty_program.process_sale(
-                            ctx.tenant_id, doc, ref, dedup_key=f"pos:earn:{sale.external_id}")
-                        if r.get("credited"):
-                            points_credited += 1
-                            points_cents += int(r.get("cents") or 0)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("loyalty credit skipped for sale %s: %s",
-                                   sale.external_id, exc)
-        except DuplicateKeyError:
-            # Δύο ΤΑΥΤΟΧΡΟΝΑ αιτήματα με το ίδιο external_id περνούν και τα δύο τον έλεγχο
-            # παραπάνω. Το μοναδικό ευρετήριο είναι η πραγματική εγγύηση — εδώ απλώς το
-            # μεταφράζουμε σε «ήταν διπλό», όχι σε σφάλμα.
-            duplicate += 1
-    return {"accepted": accepted, "duplicate": duplicate, "rejected": rejected,
+        # ΕΝΑ σημείο εγγραφής για API και γέφυρα SoftOne (services/pos_sales.py): ίδιο external_id με ίδιο
+        # περιεχόμενο → duplicate· με διαφορετικό → updated (η νεότερη εκδοχή αντικαθιστά)· πόντοι μία φορά.
+        r = await pos_sales.upsert(ctx.tenant_id, sale.model_dump(), source="partner_api", api_key_id=ctx.key_id)
+        counts[r["status"]] += 1
+        if r["loyalty_cents"]:
+            points_credited += 1
+            points_cents += r["loyalty_cents"]
+    accepted, updated, duplicate = counts["accepted"], counts["updated"], counts["duplicate"]
+    return {"accepted": accepted, "updated": updated, "duplicate": duplicate, "rejected": rejected,
             "loyalty": {"credited_sales": points_credited, "credited_cents": points_cents},
             "message": f"Stored {accepted} sales."
-                       + (f" {duplicate} already existed (ignored)." if duplicate else "")
+                       + (f" {updated} replaced by a newer version." if updated else "")
+                       + (f" {duplicate} already existed unchanged (ignored)." if duplicate else "")
                        + (f" {len(rejected)} rejected." if rejected else "")
                        + (f" Loyalty: {points_cents} cents credited on {points_credited} sales."
                           if points_credited else "")}
+
+
+# ── Είδη από το εμπορικό πρόγραμμα ──────────────────────────────────────────────────────────
+@router.post("/items", tags=["Catalogue"], status_code=status.HTTP_202_ACCEPTED,
+             responses={**COMMON_ERRORS,
+                        409: {"model": ApiError,
+                              "description": "The pharmacy has no commercial system set for API sync, "
+                                             "or its items come through the SoftOne bridge."}},
+             summary="Send products, prices and stock from your system",
+             description="""
+For **commercial / ERP systems**. You are the master of the pharmacy's products: name, prices, VAT,
+available stock, active/inactive. Send what changed — up to 500 items per call — and we keep the
+pharmacy's *Warehouse* in step.
+
+### Ownership — why some fields lock
+Once an item comes from you, **name, retail and wholesale price, VAT, stock, active and barcodes**
+belong to your system. The pharmacist cannot change them in RxVision, and nobody else can through the
+API — the same rule as our SoftOne bridge. Photos, descriptions, categories and e-shop settings stay
+the pharmacist's.
+
+### Keys and matching
+- `ref` is **your** stable item code — our key for the item from now on.
+- The first time, we match an item the pharmacy already has **by barcode** and take it over (photos and
+  e-shop settings are kept).
+- A barcode that already belongs to another system's item is **rejected** with `owned_elsewhere`.
+
+### Changes, deletions, stock
+- Send only what changed (by your own modification time). Fields you omit are left as they are.
+- Deactivated or deleted item → send it with `"active": false`. We never delete.
+- `stock_qty` is the **available** quantity (stock − reserved). For movements, use
+  `POST /v1/stock/movements` instead.
+
+```bash
+curl -X POST https://api.rxvision.gr/v1/items \\
+  -H "X-API-Key: …" -H "Content-Type: application/json" \\
+  -d '[{"ref":"102233","barcode":"5201234567890","name":"DEPON 500MG TAB 20",
+        "retail_cents":350,"wholesale_cents":241,"vat_pct":6,"stock_qty":14}]'
+```
+
+> 🔑 Needs the **`items:write`** scope, and the pharmacy must have chosen your system as its
+> commercial system in RxVision (*Settings → Commercial system* creates exactly this key).
+""")
+async def items(
+    batch: list[ItemIn] = Body(..., max_length=500),
+    ctx: PartnerContext = Depends(require_scope("items:write")),
+) -> dict:
+    from app.services import commercial_systems
+    sysd = await commercial_systems.tenant_system(ctx.tenant_id)
+    if not sysd or sysd["method"] != "partner_api":
+        raise HTTPException(status.HTTP_409_CONFLICT, detail={
+            "error": "no_api_system" if not sysd else "bridge_managed",
+            "message": "This pharmacy has no commercial system set for API sync."
+                       if not sysd else "This pharmacy's products come through the SoftOne bridge.",
+            "hint": "The pharmacy's commercial system is chosen by RxVision support. Ask the pharmacy to "
+                    "contact us." if not sysd else "Use the bridge, or ask RxVision support to switch "
+                                                   "the pharmacy to API sync."})
+    r = await commercial_systems.apply_api_items(ctx.tenant_id, sysd["id"], [i.model_dump() for i in batch])
+    return {"accepted": r["added"] + r["updated"], "added": r["added"], "updated": r["updated"],
+            "rejected": r["rejected"],
+            "message": f"Stored {r['added']} new and {r['updated']} updated items."
+                       + (f" Rejected {len(r['rejected'])}." if r["rejected"] else "")}
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

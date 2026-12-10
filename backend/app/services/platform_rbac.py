@@ -438,6 +438,11 @@ _ADMIN: dict[tuple[str, str], str] = {
     ("POST", "/tenants/{tenant_id}/pharmacyone/sync"): "tenants:credentials",
     # SoftOne ERP φαρμακείων: οι συνδέσεις (στοιχεία εισόδου ERP) = διασυνδέσεις· η σύνδεση ανά
     # φαρμακείο = ίδια ευαισθησία με τα credentials του φαρμακείου
+    ("GET", "/commercial-systems"): "integrations:read",
+    ("POST", "/commercial-systems"): "integrations:write",
+    ("PUT", "/commercial-systems/{system_id}"): "integrations:write",
+    ("GET", "/tenants/{tenant_id}/commercial-system"): "tenants:credentials",
+    ("PUT", "/tenants/{tenant_id}/commercial-system"): "tenants:credentials",
     ("GET", "/softone-erp/connections"): "integrations:read",
     ("POST", "/softone-erp/connections"): "integrations:write",
     ("PUT", "/softone-erp/connections/{conn_id}"): "integrations:write",

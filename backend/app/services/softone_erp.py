@@ -29,8 +29,9 @@ import json
 import logging
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -274,7 +275,8 @@ async def link(tenant_id: str, *, connection_id: str, company: int, branch: int,
              "whouse_name": _name_of(comp["whouses"], "whouse", whouse), "linked_at": _now(),
              "enabled": True if not same else cur.get("enabled", True)}
     if not same:
-        patch.update({"items_last_sync": None, "stocks_last_sync": None, "stocks_full_at": None})
+        patch.update({"items_last_sync": None, "stocks_last_sync": None, "stocks_full_at": None,
+                      "sales_last_sync": None, "sales_backfill_next": None, "sales_backfill_started": None})
     await _set_state(tenant_id, patch)
     return await state(tenant_id)
 
@@ -499,7 +501,152 @@ async def sync_stocks(tenant_id: str, client: httpx.AsyncClient, conn: dict, st:
     return {**tot, "full": not since}
 
 
-async def sync_tenant(tenant_id: str, *, full: bool = False, full_stock: bool = False) -> dict:
+# ── πωλήσεις (get_sales, docs/softone-get-sales-spec.md) ─────────────────────────────────────
+_ATHENS = ZoneInfo("Europe/Athens")
+SALES_BACKFILL_MONTHS = 3       # μήνες ιστορικού ανά κύκλο (πρώτη λήψη)
+SALES_WINDOW_DAYS = 7            # νυχτερινός έλεγχος: ό,τι λείπει από αυτές τις ημέρες = διαγράφηκε
+_KIND_BY_TYPE = {"rx_medicine": "rx", "otc_medicine": "otc", "parapharmacy": "para", "service": "service"}
+
+
+def _erp_time(v: Any) -> datetime | None:
+    """Ώρα του ERP («YYYY-MM-DD HH:MM:SS», ώρα Ελλάδας) → UTC."""
+    if not v:
+        return None
+    s = str(v).strip().replace("T", " ")
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(s[:19], fmt).replace(tzinfo=_ATHENS).astimezone(timezone.utc)
+        except ValueError:
+            continue
+    return None
+
+
+def sale_of(row: dict, kinds: dict[int, str]) -> dict | None:
+    """Παραστατικό ERP → πώληση `services/pos_sales`. Επιστροφή = αρνητικές ποσότητες/ποσά."""
+    if row.get("id") is None:
+        return None
+    sign = -1 if str(row.get("doc_kind") or "sale").lower() == "return" else 1
+    lines = []
+    for ln in row.get("lines") or []:
+        try:
+            qty = abs(float(ln.get("qty") or 0))
+        except (TypeError, ValueError):
+            continue
+        q = int(round(qty)) or 1
+        unit = _cents(ln.get("price")) or 0
+        total = _cents(ln.get("line_value"))
+        disc = _cents(ln.get("discount_value")) or 0
+        if total is not None:                     # η αξία του ERP υπερισχύει (στρογγυλοποιήσεις/κλάσματα)
+            disc = q * unit - total
+        mtrl = ln.get("mtrl")
+        lines.append({"barcode": _bc(ln.get("code1")) or _bc(ln.get("code")), "quantity": sign * q,
+                      "unit_price_cents": unit, "discount_cents": sign * disc,
+                      "vat_pct": ln.get("vat_percent"),
+                      "kind": kinds.get(int(mtrl), "para") if mtrl is not None else "para",
+                      **({"erp_ref": str(mtrl)} if mtrl is not None else {})})
+    cust = row.get("customer") or {}
+    total = _cents(row.get("total_value"))
+    return {"external_id": f"softone:{row['id']}",
+            "sold_at": _erp_time(row.get("insdate")) or _erp_time(row.get("trndate")) or _now(),
+            "lines": lines, "total_cents": sign * total if total is not None else None,
+            "payment_method": row.get("payment"), "operator": row.get("operator"), "till": row.get("till"),
+            "customer_ref": f"softone:{cust['id']}" if cust.get("id") is not None else None,
+            "cancelled": bool(row.get("cancelled")), "doc_no": row.get("fincode"),
+            "doc_kind": "return" if sign < 0 else "sale"}
+
+
+async def _kinds(tenant_id: str, rows: list[dict]) -> dict[int, str]:
+    from app.repositories.pharmacy_catalog import PharmacyCatalogRepository
+    mtrls = sorted({int(ln["mtrl"]) for r in rows for ln in r.get("lines") or [] if ln.get("mtrl") is not None})
+    if not mtrls:
+        return {}
+    docs = await PharmacyCatalogRepository(tenant_id=tenant_id).find_all({"erp_mtrl": {"$in": mtrls}})
+    return {d["erp_mtrl"]: _KIND_BY_TYPE.get(d.get("type") or "", "para") for d in docs}
+
+
+async def sync_sales(tenant_id: str, client: httpx.AsyncClient, conn: dict, st: dict, *,
+                     nightly: bool = False) -> dict:
+    """Παραστατικά πώλησης → `pos_sales` (ίδιο σημείο εγγραφής με το Partner API).
+    Πρώτη φορά: ιστορικό από 1/1 του προηγούμενου έτους. Μετά: `timestamp`. Νύχτα: + έλεγχος 7 ημερών."""
+    from app.services import pos_sales
+    since = st.get("sales_last_sync")
+    tot = {"fetched": 0, "accepted": 0, "updated": 0, "duplicate": 0}
+
+    async def page(rows: list[dict]) -> None:
+        tot["fetched"] += len(rows)
+        kinds = await _kinds(tenant_id, rows)
+        for r in rows:
+            sale = sale_of(r, kinds)
+            if sale is None:
+                continue
+            res = await pos_sales.upsert(tenant_id, sale, source=ORIGIN)
+            tot[res["status"]] += 1
+
+    wh = int(st["whouse"])
+    if since:
+        started = await _pages(client, conn, st, "get_sales", {"whouse": wh, "timestamp": since}, page)
+        await _set_state(tenant_id, {"sales_last_sync": started})
+        if nightly:
+            tot["removed"] = await _reconcile_sales(tenant_id, client, conn, st)
+        return {**tot, "full": False}
+    # ΙΣΤΟΡΙΚΟ ανά μήνα, με πρόοδο στη βάση: ένα timeout δεν ξαναρχίζει ποτέ από την αρχή. Το `timestamp`
+    # μετά το ιστορικό = ώρα του ERP στην ΑΡΧΗ του (ό,τι άλλαξε στο μεταξύ ξανάρχεται).
+    today = _now().astimezone(_ATHENS).date()
+    nxt = st.get("sales_backfill_next") or f"{today.year - 1}-01-01"
+    started_at = st.get("sales_backfill_started")
+    y, m = int(nxt[:4]), int(nxt[5:7])
+    for _ in range(SALES_BACKFILL_MONTHS):
+        if (y, m) > (today.year, today.month):
+            break
+        ny, nm = (y + 1, 1) if m == 12 else (y, m + 1)
+        last = (datetime(ny, nm, 1) - timedelta(days=1)).date()
+        got = await _pages(client, conn, st, "get_sales",
+                           {"whouse": wh, "from_date": f"{y}-{m:02d}-01", "to_date": last.isoformat()}, page)
+        started_at = started_at or got
+        y, m = ny, nm
+        await _set_state(tenant_id, {"sales_backfill_next": f"{y}-{m:02d}-01",
+                                     "sales_backfill_started": started_at})
+    if (y, m) > (today.year, today.month):
+        await _set_state(tenant_id, {"sales_last_sync": started_at, "sales_backfill_next": None,
+                                     "sales_backfill_started": None})
+        return {**tot, "full": True, "backfill": "done"}
+    return {**tot, "full": True, "backfill": f"{y}-{m:02d}"}
+
+
+async def _reconcile_sales(tenant_id: str, client: httpx.AsyncClient, conn: dict, st: dict) -> int:
+    """Φυσικά διαγραμμένα παραστατικά δεν φαίνονται με timestamp: ζητάμε τις τελευταίες 7 ημέρες ολόκληρες
+    και ό,τι είχαμε (από το SoftOne) και δεν ήρθε → ακυρωμένο. Άδεια απάντηση = δεν αγγίζουμε τίποτα."""
+    from app.repositories.pos_sales import PosSalesRepository
+    today = _now().astimezone(_ATHENS).date()
+    start = today - timedelta(days=SALES_WINDOW_DAYS - 1)
+    got: set[str] = set()
+
+    async def page(rows: list[dict]) -> None:
+        got.update(f"softone:{r['id']}" for r in rows if r.get("id") is not None)
+
+    await _pages(client, conn, st, "get_sales", {"whouse": int(st["whouse"]), "from_date": start.isoformat(),
+                                                 "to_date": today.isoformat()}, page)
+    if not got:
+        return 0
+    lo = datetime(start.year, start.month, start.day, tzinfo=_ATHENS).astimezone(timezone.utc)
+    res = await PosSalesRepository(tenant_id=tenant_id).update_many(
+        {"source": ORIGIN, "sold_at": {"$gte": lo}, "external_id": {"$nin": sorted(got)},
+         "cancelled": {"$ne": True}},
+        {"$set": {"cancelled": True, "deleted_in_erp": True, "updated_at": _now()}})
+    return getattr(res, "modified_count", 0)
+
+
+async def _sales_safe(tenant_id: str, client: httpx.AsyncClient, conn: dict, *, nightly: bool) -> dict:
+    """Οι πωλήσεις ΔΕΝ ρίχνουν ποτέ τον συγχρονισμό ειδών/αποθέματος. Αν το ERP δεν έχει ακόμη τη
+    `get_sales` (ο διαχειριστής του ERP την προσθέτει), απλώς το καταγράφουμε."""
+    try:
+        return {"ok": True, **await sync_sales(tenant_id, client, conn, await state(tenant_id), nightly=nightly)}
+    except ErpError as exc:
+        return {"ok": False, "error": exc.code, "detail": (exc.detail or "")[:300]}
+
+
+async def sync_tenant(tenant_id: str, *, full: bool = False, full_stock: bool = False,
+                      nightly: bool = False) -> dict:
     """Ένας κύκλος για ένα φαρμακείο: είδη (με απόθεμα) → απόθεμα. Μία δουλειά ανά ERP τη φορά."""
     from app.core import shared_cache
     st = await state(tenant_id)
@@ -519,7 +666,8 @@ async def sync_tenant(tenant_id: str, *, full: bool = False, full_stock: bool = 
             st = await state(tenant_id)
             # Αμέσως μετά από πλήρη λήψη ειδών (με απόθεμα) το απόθεμα είναι φρέσκο· αλλιώς ενημέρωση.
             stocks = await sync_stocks(tenant_id, client, conn, st, full=full or full_stock)
-        res = {"ok": True, "items": items, "stocks": stocks}
+            sales = await _sales_safe(tenant_id, client, conn, nightly=nightly)
+        res = {"ok": True, "items": items, "stocks": stocks, "sales": sales}
         await _set_state(tenant_id, {"last_ok_at": started, "last_run_at": started, "last_result": res,
                                      "running_since": None})
         return res
@@ -547,7 +695,7 @@ async def sync_all(*, nightly: bool = False) -> dict:
     for tid in await due_tenants():
         try:
             st = await state(tid)
-            r = await sync_tenant(tid, full_stock=nightly and needs_full_stock(st))
+            r = await sync_tenant(tid, full_stock=nightly and needs_full_stock(st), nightly=nightly)
             out[tid] = {"items": r["items"].get("fetched"), "stocks": r["stocks"].get("fetched")}
         except ErpError as exc:
             out[tid] = {"ok": False, "error": exc.code}

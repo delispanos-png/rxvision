@@ -53,6 +53,7 @@ from app.api.v1.routers import (
     platform,
     prescriptions,
     api_keys,
+    commercial_system,
     release_notes,
     profitability,
     promotions,
@@ -168,6 +169,8 @@ api_router.include_router(users.router, tags=["users"])
 # Κλειδιά API συνεργατών — πλευρά φαρμακοποιού (το ΙΔΙΟ το Partner API ζει χωριστά,
 # mounted στο /api/partner· δες ARCHITECTURE §10δ).
 api_router.include_router(api_keys.router, tags=["api-keys"])
+# Εμπορικό πρόγραμμα (Ρυθμίσεις) + «Ελεύθερες πωλήσεις» — services/commercial_systems.py
+api_router.include_router(commercial_system.router, tags=["commercial-system"])
 api_router.include_router(security.router, prefix="/security", tags=["security"])
 # Προσωπικό μενού & μενού ανά ρόλο (ΕΜΦΑΝΙΣΗ — τα δικαιώματα μένουν στον server).
 api_router.include_router(nav.router, prefix="/nav", tags=["nav"])

@@ -313,9 +313,12 @@ async def warehouse(q: str = "", type: str | None = None, low_stock: bool = Fals
                 it["supplier"] = None
         sups = [x for x in sups if x in (mine or [])]
         res["my_suppliers"] = mine
+    from app.services.commercial_systems import tenant_system
     from app.services.softone_erp import warehouse_status
+    sysd = await tenant_system(ctx.tenant_id)
     return {**res, "summary": await repo.warehouse_summary(), "suppliers": sups,
-            "erp": await warehouse_status(ctx.tenant_id)}
+            "erp": await warehouse_status(ctx.tenant_id),
+            "erp_system": {k: sysd[k] for k in ("id", "name", "method")} if sysd else None}
 
 
 class FlagsIn(BaseModel):
@@ -396,7 +399,7 @@ async def stock_move(body: MoveIn, ctx: TenantContext = Depends(require(_PERM, m
         delta = body.qty if body.kind == "in" else -body.qty   # in=+ · out/waste/adjust(delta)=−
     from app.repositories.pharmacy_catalog import is_erp
     if is_erp(await repo.find_one({"barcode": body.barcode})):
-        # Το απόθεμα του είδους έρχεται από το SoftOne· η κίνηση γίνεται εκεί (όχι δεύτερο απόθεμα εδώ).
+        # Το απόθεμα του είδους έρχεται από το εμπορικό πρόγραμμα (SoftOne/API)· η κίνηση γίνεται εκεί (όχι δεύτερο απόθεμα εδώ).
         raise HTTPException(status.HTTP_409_CONFLICT, detail={"error": "erp_managed"})
     new_stock = await repo.apply_stock(body.barcode, delta=delta, set_to=body.set_to,
                                        expiry=body.expiry, batch=body.batch, cost_cents=body.cost_cents)

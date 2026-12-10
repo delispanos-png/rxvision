@@ -36,9 +36,10 @@ async def mem(monkeypatch):
 class FakeErp:
     """Ελάχιστο ERP: login → clientID, get_params, get_items/get_stocks με offset/has_more/server_time."""
 
-    def __init__(self, items, stocks=None):
+    def __init__(self, items, stocks=None, sales=None):
         self.items = items
         self.stocks = stocks if stocks is not None else []
+        self.sales = sales if sales is not None else []
         self.logins = 0
         self.expire_next = False
         self.fail_on_offset = None
@@ -60,7 +61,11 @@ class FakeErp:
             return httpx.Response(200, json={"success": True, "data": [
                 {"company": 1001, "name": "Φαρμακείο", "branches": [{"branch": 1000, "name": "Κεντρικό"}],
                  "whouses": [{"whouse": 1000, "name": "Κύρια αποθήκη"}]}]})
-        rows = self.items if fn == "get_items" else self.stocks
+        if fn == "get_sales" and self.sales is None:
+            return httpx.Response(200, json={"success": False, "error": "Unknown function get_sales"})
+        rows = {"get_items": self.items, "get_sales": self.sales}.get(fn, self.stocks)
+        if fn == "get_sales" and body.get("from_date"):
+            rows = [r for r in rows if body["from_date"] <= r["trndate"] <= body.get("to_date", "9999")]
         if body.get("timestamp"):
             rows = [r for r in rows if r.get("_changed", "") >= body["timestamp"]]
         off, lim = int(body.get("offset", 0)), int(body.get("limit", 100))
@@ -255,3 +260,82 @@ async def test_password_never_returned(erp):
     conns = await e.list_connections()
     assert conns and "password" not in conns[0] and conns[0]["has_password"] is True
     assert conns[0]["tenants"] == 1
+
+
+# ── get_sales (docs/softone-get-sales-spec.md) ───────────────────────────────────────────────────
+def sale(i, trndate, **kw):
+    base = {"id": i, "fincode": f"ΑΛΠ-Α {i:06d}", "doc_kind": "sale", "trndate": trndate,
+            "insdate": f"{trndate} 11:42:05", "cancelled": False, "customer": None, "payment": "Κάρτα",
+            "total_value": 14.0, "_changed": trndate,
+            "lines": [{"line": 1, "mtrl": 1, "code1": "5200000000001", "qty": 2, "price": 7.0,
+                       "discount_value": 0, "vat_percent": 24, "line_value": 14.0}]}
+    base.update(kw)
+    return base
+
+
+def test_sale_mapping_return_is_negative_and_kind_from_product():
+    from app.services.softone_erp import sale_of
+    s = sale_of(sale(5, "2026-12-10", doc_kind="return", total_value=7.0,
+                     lines=[{"mtrl": 9, "code1": "X", "qty": 1, "price": 7.0, "line_value": 7.0}]), {9: "otc"})
+    assert s["external_id"] == "softone:5" and s["doc_kind"] == "return"
+    assert s["total_cents"] == -700 and s["lines"][0]["quantity"] == -1 and s["lines"][0]["kind"] == "otc"
+    assert s["sold_at"].hour == 9            # 11:42 ώρα Ελλάδας (χειμώνας) = 09:42 UTC
+
+
+async def test_sales_backfill_by_month_then_timestamp_update_and_cancel(erp, mem, monkeypatch):
+    e, fake = erp
+    from datetime import datetime, timezone
+    monkeypatch.setattr(e, "_now", lambda: datetime(2026, 12, 10, 12, tzinfo=timezone.utc))
+    monkeypatch.setattr(e, "SALES_BACKFILL_MONTHS", 24)
+    fake.sales = [sale(1, "2025-03-04"), sale(2, "2026-12-09")]
+    r = await e.sync_tenant(T)
+    assert r["sales"]["ok"] and r["sales"]["accepted"] == 2 and r["sales"]["backfill"] == "done"
+    st = await e.state(T)
+    assert st["sales_last_sync"] == "2026-12-10 10:00:00" and not st.get("sales_backfill_next")
+    # διόρθωση + ακύρωση έρχονται με timestamp → αντικατάσταση, όχι δεύτερη πώληση
+    fake.sales = [sale(2, "2026-12-09", total_value=21.0, _changed="2026-12-11",
+                       lines=[{"mtrl": 1, "code1": "5200000000001", "qty": 3, "price": 7.0, "line_value": 21.0}]),
+                  sale(1, "2025-03-04", cancelled=True, _changed="2026-12-11")]
+    r = await e.sync_tenant(T)
+    assert r["sales"]["updated"] == 2 and r["sales"]["accepted"] == 0
+    assert await mem["pos_sales"].count_documents({"tenant_id": T}) == 2
+    s2 = await mem["pos_sales"].find_one({"tenant_id": T, "external_id": "softone:2"})
+    assert s2["total_cents"] == 2100 and s2["revision"] == 2 and s2["source"] == "softone"
+    s1 = await mem["pos_sales"].find_one({"tenant_id": T, "external_id": "softone:1"})
+    assert s1["cancelled"] is True
+
+
+async def test_sales_backfill_resumes_where_it_stopped(erp, mem, monkeypatch):
+    e, fake = erp
+    from datetime import datetime, timezone
+    monkeypatch.setattr(e, "_now", lambda: datetime(2026, 12, 10, 12, tzinfo=timezone.utc))
+    fake.sales = [sale(1, "2025-01-15")]
+    r = await e.sync_tenant(T)                       # 3 μήνες ανά κύκλο: Ιαν–Μαρ 2025
+    assert r["sales"]["backfill"] == "2025-04"
+    assert (await e.state(T)).get("sales_last_sync") is None
+    months = [b["from_date"] for f, b in fake.calls if f == "get_sales"]
+    assert months == ["2025-01-01", "2025-02-01", "2025-03-01"]
+    fake.calls.clear()
+    await e.sync_tenant(T)
+    assert [b["from_date"] for f, b in fake.calls if f == "get_sales"][0] == "2025-04-01"
+
+
+async def test_missing_get_sales_never_breaks_items_sync(erp, mem):
+    e, fake = erp
+    fake.sales = None                                # το ERP δεν έχει ακόμη τη get_sales
+    r = await e.sync_tenant(T)
+    assert r["ok"] and r["items"]["added"] == 3 and r["sales"]["ok"] is False
+
+
+async def test_nightly_reconcile_marks_erp_deleted_sales(erp, mem, monkeypatch):
+    e, fake = erp
+    from datetime import datetime, timezone
+    monkeypatch.setattr(e, "_now", lambda: datetime(2026, 12, 10, 12, tzinfo=timezone.utc))
+    monkeypatch.setattr(e, "SALES_BACKFILL_MONTHS", 24)
+    fake.sales = [sale(1, "2026-12-08"), sale(2, "2026-12-09")]
+    await e.sync_tenant(T)
+    fake.sales = [sale(2, "2026-12-09")]             # το 1 διαγράφηκε φυσικά στο ERP
+    r = await e.sync_tenant(T, nightly=True)
+    assert r["sales"]["removed"] == 1
+    s1 = await mem["pos_sales"].find_one({"tenant_id": T, "external_id": "softone:1"})
+    assert s1["cancelled"] is True and s1["deleted_in_erp"] is True

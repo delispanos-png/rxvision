@@ -27,6 +27,7 @@ const TABS: { href: string; el: string; en: string; module?: string; grOnly?: bo
   { href: "/settings/ai-usage", el: "Χρήση AI", en: "AI usage" },
   { href: "/settings/billing", el: "Χρέωση", en: "Billing" },
   { href: "/settings/network", el: "Δίκτυο φαρμακείων", en: "Pharmacy network", network: true },
+  { href: "/settings/commercial-system", el: "Εμπορικό πρόγραμμα", en: "Commercial system", grOnly: true },
   { href: "/settings/api-keys", el: "Κλειδιά API", en: "API keys" },
   { href: "/settings/gdpr", el: "GDPR / Απόρρητο", en: "GDPR / Privacy" },
 ];

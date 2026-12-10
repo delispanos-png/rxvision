@@ -1902,6 +1902,83 @@ async def pharmacyone_sync(tenant_id: str, full: bool = False,
     return {"ok": True, "queued": True}
 
 
+# ── Εμπορικά προγράμματα φαρμακείων (κατάλογος + επιλογή ανά φαρμακείο) ─────────────────────────
+# Λογική: services/commercial_systems.py. ΟΛΑ συνδέονται μέσω Partner API· το SoftOne και με γέφυρα.
+class CommercialSystemIn(BaseModel):
+    id: str | None = Field(None, max_length=31)
+    name: str = Field(..., max_length=80)
+    method: str = "partner_api"
+    free_sales: str = "charged"
+    scopes: list[str] = Field(default_factory=list)
+    instructions: str = Field("", max_length=4000)
+    active: bool = True
+    order: int = 50
+
+
+class TenantCommercialIn(BaseModel):
+    system_id: str | None = Field(None, max_length=31)
+
+
+@router.get("/commercial-systems")
+async def commercial_systems_list(_: PlatformContext = Depends(get_platform_admin)):
+    from app.services import api_keys, commercial_systems as cs
+    return {"items": await cs.list_systems(with_counts=True),
+            "scopes": {k: v for k, v in api_keys.scopes_for("GR").items() if k not in api_keys.SENSITIVE_SCOPES},
+            "default_scopes": cs.DEFAULT_SCOPES}
+
+
+@router.post("/commercial-systems")
+async def commercial_system_create(body: CommercialSystemIn, ctx: PlatformContext = Depends(get_platform_admin)):
+    from app.services import commercial_systems as cs
+    try:
+        out = await cs.save_system(body.model_dump())
+    except ValueError as exc:
+        raise HTTPException(http_status.HTTP_400_BAD_REQUEST, str(exc)) from None
+    await shared_db()["audit_logs"].insert_one({"action": "commercial_system_created", "by": ctx.email,
+                                                "system": out.get("id"), "at": datetime.now(tz=timezone.utc)})
+    return out
+
+
+@router.put("/commercial-systems/{system_id}")
+async def commercial_system_update(system_id: str, body: CommercialSystemIn,
+                                   ctx: PlatformContext = Depends(get_platform_admin)):
+    from app.services import commercial_systems as cs
+    try:
+        out = await cs.save_system(body.model_dump(), system_id)
+    except LookupError:
+        raise HTTPException(http_status.HTTP_404_NOT_FOUND, "not_found") from None
+    except ValueError as exc:
+        raise HTTPException(http_status.HTTP_400_BAD_REQUEST, str(exc)) from None
+    await shared_db()["audit_logs"].insert_one({"action": "commercial_system_updated", "by": ctx.email,
+                                                "system": system_id, "at": datetime.now(tz=timezone.utc)})
+    return out
+
+
+@router.get("/tenants/{tenant_id}/commercial-system")
+async def tenant_commercial_system(tenant_id: str, _: PlatformContext = Depends(get_platform_admin)):
+    from app.services import api_keys, commercial_systems as cs
+    await _gr_tenant(tenant_id)
+    sid = await cs.tenant_system_id(tenant_id)
+    keys = [{k: x.get(k) for k in ("name", "prefix", "last_used_at", "calls", "revoked", "expired")}
+            for x in await api_keys.list_for(tenant_id) if sid and x.get("system") == sid]
+    return jsonsafe({"system_id": sid, "systems": await cs.list_systems(), "keys": keys})
+
+
+@router.put("/tenants/{tenant_id}/commercial-system")
+async def tenant_commercial_system_set(tenant_id: str, body: TenantCommercialIn,
+                                       ctx: PlatformContext = Depends(get_platform_admin)):
+    from app.services import commercial_systems as cs
+    await _gr_tenant(tenant_id)
+    try:
+        res = await cs.set_tenant_system(tenant_id, body.system_id or None, by=ctx.email)
+    except ValueError as exc:
+        raise HTTPException(http_status.HTTP_409_CONFLICT, str(exc)) from None
+    await shared_db()["audit_logs"].insert_one({"action": "commercial_system_set", "by": ctx.email,
+                                                "tenant_id": tenant_id, "system": body.system_id,
+                                                "released": res["released"], "at": datetime.now(tz=timezone.utc)})
+    return jsonsafe(res)
+
+
 # ── SoftOne ERP φαρμακείων (ΕΛΛΑΔΑ): είδη + απόθεμα από το ERP του φαρμακείου ───────────────────
 # Λογική: services/softone_erp.py. Ο κωδικός του ERP ΔΕΝ επιστρέφεται ποτέ (μόνο «έχει κωδικό»).
 class ErpConnIn(BaseModel):
@@ -2032,6 +2109,9 @@ async def erp_tenant_link(tenant_id: str, body: ErpLinkIn, ctx: PlatformContext 
         raise _erp_fail(exc) from None
     await _erp_audit(ctx, "linked", tenant_id=tenant_id, connection_id=body.connection_id,
                      company=body.company, branch=body.branch, whouse=body.whouse)
+    from app.services import commercial_systems as cs
+    if (await shared_db()["tenants"].find_one({"_id": tenant_id}, {cs.FIELD: 1}) or {}).get(cs.FIELD) is None:
+        await cs.set_tenant_system(tenant_id, "softone", by=ctx.email)   # η γέφυρα ⇒ πρόγραμμα SoftOne
     sync_one.delay(tenant_id, not st.get("items_last_sync"))
     return jsonsafe({"state": st, "queued": True})
 

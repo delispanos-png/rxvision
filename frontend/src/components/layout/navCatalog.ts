@@ -8,7 +8,7 @@ import {
   Settings, Sparkles, Stethoscope, TrendingUp, Target, Users, Brain, ShieldCheck, Tags, Syringe, Bot,
   Gift, BookOpen, ScrollText, Truck, Lock, UserPlus, Ticket, SlidersHorizontal, Heart, FileText,
   MessageSquare, PackageCheck, ArrowRightLeft, Compass, Handshake, Home, Inbox, Send, RefreshCw,
-  Store, LifeBuoy, ShoppingBag, Building2, Eye, Headset, Wallet, type LucideIcon } from "lucide-react";
+  Store, LifeBuoy, ShoppingBag, Building2, Eye, Headset, Wallet, Receipt, type LucideIcon } from "lucide-react";
 
 // A leaf (direct link). `module` gates visibility (shown only when enabled/trial).
 export type Leaf = { href: string; label: string; en: string; module?: string | string[];
@@ -122,6 +122,11 @@ export const NAV_GROUPS: Group[] = [
     // ΑΠΟΘΗΚΗ = βασική για όλους (21/10/2026), ΧΩΡΙΣΤΑ από το e-shop. «ή order_delivery» →
     // όσοι είναι ήδη συνδεδεμένοι με παλιό token τη βλέπουν χωρίς διακοπή.
     { label: "Αποθήκη", en: "Warehouse", icon: Boxes, href: "/warehouse", module: ["warehouse", "order_delivery"] },
+    // Ελεύθερες πωλήσεις (10/12/2026): μόνο όταν το adminpanel έχει ορίσει εμπορικό πρόγραμμα
+    // (`free_sales` override στο tenants.modules — services/commercial_systems.py).
+    { label: "Ελεύθερες πωλήσεις", en: "Free sales", icon: Receipt, href: "/free-sales", module: "free_sales",
+      tip: "Ό,τι πουλάς στον πάγκο εκτός συνταγής, όπως έρχεται από το εμπορικό σου πρόγραμμα: τζίρος, κατηγορίες, ώρες αιχμής, κορυφαία είδη.",
+      tip_en: "What you sell over the counter outside prescriptions, from your commercial system: turnover, categories, peak hours, top items." },
   ] },
   { title: "AI σύμβουλοι", en: "AI advisors", icon: Sparkles, items: [
     { label: "Επιχειρησιακά", en: "Business", icon: Sparkles, href: "/advisor" },

@@ -32,7 +32,8 @@ export const erpErr = (e: unknown): string => {
 
 type Res = { ok?: boolean; error?: string; detail?: string;
   items?: { fetched?: number; added?: number; updated?: number; conflicts?: number; deactivated?: number; full?: boolean };
-  stocks?: { fetched?: number; matched?: number; full?: boolean } };
+  stocks?: { fetched?: number; matched?: number; full?: boolean };
+  sales?: { ok?: boolean; error?: string; detail?: string; fetched?: number; accepted?: number; updated?: number; removed?: number; backfill?: string } };
 type St = { connection_id?: string; company?: number; company_name?: string; branch?: number; branch_name?: string;
   whouse?: number; whouse_name?: string; enabled?: boolean; last_ok_at?: string | null; last_run_at?: string | null;
   running_since?: string | null; last_result?: Res; items_last_sync?: string | null; stocks_full_at?: string | null };
@@ -87,7 +88,7 @@ export function SoftOneErpBox({ tenantId }: { tenantId: string }) {
   const btn = "rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-slate-50 disabled:opacity-50";
   return (
     <div className="rounded-lg border border-slate-200 p-3 text-sm">
-      <div className="mb-1 font-medium text-slate-700">SoftOne ERP (είδη · τιμές · απόθεμα)</div>
+      <div className="mb-1 font-medium text-slate-700">Γέφυρα SoftOne ERP (είδη · τιμές · απόθεμα · πωλήσεις)</div>
       {!q.data ? <div className="text-slate-400">…</div> : (
         <div className="space-y-2 text-slate-600">
           {linked ? (
@@ -145,6 +146,13 @@ export function SoftOneErpBox({ tenantId }: { tenantId: string }) {
             <div className={`text-xs ${r.ok === false ? "text-rose-700" : "text-slate-500"}`}>
               Τελευταίος: {fmtDateTime(st.last_run_at)} · {r.ok === false ? `✖ ${ERP_ERR[r.error || ""] || r.error}${r.detail ? ` (${r.detail})` : ""}`
                 : `είδη: ${fmtNum(r.items?.fetched ?? 0)} ήρθαν · ${fmtNum(r.items?.added ?? 0)} νέα · ${fmtNum(r.items?.updated ?? 0)} ενημερώθηκαν${r.items?.conflicts ? ` · ${fmtNum(r.items.conflicts)} συγκρούσεις barcode` : ""}${r.items?.deactivated ? ` · ${fmtNum(r.items.deactivated)} απενεργοποιήθηκαν` : ""} · απόθεμα: ${fmtNum(r.stocks?.matched ?? 0)}${r.items?.full ? " (πλήρης)" : ""}`}
+            </div>
+          )}
+          {r?.sales && (
+            <div className={`text-xs ${r.sales.ok === false ? "text-amber-700" : "text-slate-500"}`}>
+              Πωλήσεις (get_sales): {r.sales.ok === false
+                ? `δεν λήφθηκαν — ${ERP_ERR[r.sales.error || ""] || r.sales.error}${r.sales.detail ? ` (${r.sales.detail})` : ""}. Αν το ERP δεν έχει ακόμη τη get_sales, είναι αναμενόμενο.`
+                : `${fmtNum(r.sales.fetched ?? 0)} ήρθαν · ${fmtNum(r.sales.accepted ?? 0)} νέες · ${fmtNum(r.sales.updated ?? 0)} διορθώσεις${r.sales.removed ? ` · ${fmtNum(r.sales.removed)} διαγράφηκαν στο ERP` : ""}${r.sales.backfill && r.sales.backfill !== "done" ? ` · ιστορικό: συνεχίζει από ${r.sales.backfill}` : ""}`}
             </div>
           )}
           {st.stocks_full_at && <div className="text-[11px] text-slate-400">Τελευταίο πλήρες απόθεμα: {fmtDateTime(st.stocks_full_at)}</div>}

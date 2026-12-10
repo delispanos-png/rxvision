@@ -32,6 +32,7 @@ units** (λεπτά, integer) για ακρίβεια — όχι float.
 | `sync_jobs` | εργασίες ingestion |
 | `audit_logs` | audit trail |
 | `erp_connections` | εγκαταστάσεις SoftOne ERP φαρμακείων (platform, χωρίς tenant_id· κωδικός κρυπτογραφημένος) — σύνδεση ανά φαρμακείο στο `tenants.softone_erp`· είδη με `pharmacy_products.erp_mtrl` — βλ. docs/softone-erp.md |
+| `commercial_systems` | κατάλογος εμπορικών προγραμμάτων (platform· `_id` = softone/ilyda/csa/other/…, `method` partner_api\|softone_bridge, `free_sales` free\|charged, `scopes`, `instructions`) — επιλογή ανά φαρμακείο στο `tenants.commercial_system {id, set_at, set_by}` + `tenants.modules.free_sales`· είδη μέσω API με `pharmacy_products.erp_source`+`erp_ref` (ευρετήριο partial) — βλ. docs/commercial-systems.md |
 | `selfheal_events` / `selfheal_state` / `selfheal_query_stats` / `selfheal_indexes` | μηχανισμός αυτοδιόρθωσης (platform, χωρίς tenant_id· μόνο σχήματα ερωτημάτων, ποτέ τιμές) — βλ. OPERATIONS.md |
 | `module_settings` | ρυθμίσεις module ανά tenant |
 | `subscriptions` | συνδρομές/plans |
@@ -390,7 +391,11 @@ created_at, expires_at, created_by, last_used_at, last_used_ip, calls, revoked_a
 ### `pos_sales` — πωλήσεις ταμείου από εμπορικό πρόγραμμα
 `{_id, tenant_id, external_id, sold_at, total_cents, computed_cents, total_mismatch,
 payment_method, operator, till, customer_ref, lines[{barcode, quantity, unit_price_cents,
-discount_cents, vat_pct, kind, line_total_cents}], source, api_key_id, received_at}`
+discount_cents, vat_pct, kind, line_total_cents, erp_ref?}], source (partner_api|softone), api_key_id,
+received_at, cancelled, doc_no, doc_kind (sale|return), fingerprint, revision, updated_at, deleted_in_erp?}`
+**10/12/2026:** ΕΝΑ σημείο εγγραφής `services/pos_sales.upsert` (API + γέφυρα SoftOne): ίδιο `fingerprint` →
+duplicate· διαφορετικό → αντικατάσταση (`revision`+1)· `cancelled` → εκτός κάθε συνόλου. SoftOne: `external_id` =
+`softone:<FINDOC>`, `customer_ref` = `softone:<TRDR>`.
 Ευρετήρια: `tenant_id+external_id` **unique** (ιδεμποτεντία), `tenant_id+sold_at`,
 `tenant_id+lines.barcode`.
 `kind`: `rx` | `otc` | `para` | `service`. **Επιστροφή = αρνητικό `quantity`**, όχι άλλος τύπος.

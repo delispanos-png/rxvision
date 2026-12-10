@@ -30,6 +30,7 @@ SCOPES: dict[str, str] = {
     "products:read": "Ανάγνωση καταλόγου ειδών και τιμών",
     "stock:read": "Ανάγνωση αποθέματος",
     "stock:write": "Ενημέρωση αποθέματος (παραλαβές, πωλήσεις, απογραφή)",
+    "items:write": "Ενημέρωση ειδών, τιμών και αποθέματος από το εμπορικό πρόγραμμα",
     "prescriptions:read": "Ανάγνωση εκτελέσεων συνταγών (χωρίς στοιχεία ταυτότητας ασθενή)",
     "patients:read": "Ανάγνωση ασθενών — ΠΕΡΙΕΧΕΙ ΔΕΔΟΜΕΝΑ ΥΓΕΙΑΣ",
     "orders:read": "Ανάγνωση παραγγελιών e-shop",
@@ -88,8 +89,8 @@ DEFAULT_TTL_DAYS = 180
 async def create(tenant_id: str, *, name: str, scopes: list[str],
                  by: str | None = None, ttl_days: int = DEFAULT_TTL_DAYS,
                  ip_allowlist: list[str] | None = None,
-                 gdpr_ack: bool = False) -> dict:
-    """Εκδίδει κλειδί. Επιστρέφει το ΠΛΗΡΕΣ κλειδί — η μόνη φορά που είναι ορατό."""
+                 gdpr_ack: bool = False, system: str | None = None) -> dict:
+    """Εκδίδει κλειδί. `system`: το εμπορικό πρόγραμμα για το οποίο εκδόθηκε (Ρυθμίσεις → Εμπορικό πρόγραμμα). Επιστρέφει το ΠΛΗΡΕΣ κλειδί — η μόνη φορά που είναι ορατό."""
     bad = [s for s in scopes if s not in SCOPES]
     if bad:
         raise ValueError(f"unknown_scope:{','.join(bad)}")
@@ -107,6 +108,7 @@ async def create(tenant_id: str, *, name: str, scopes: list[str],
         "scopes": sorted(set(scopes)),
         "ip_allowlist": [x.strip() for x in (ip_allowlist or []) if x.strip()][:10],
         "gdpr_ack": bool(gdpr_ack),
+        "system": system,
         "created_at": _now(),
         "expires_at": _now() + timedelta(days=ttl),
         "created_by": by,
@@ -177,7 +179,7 @@ async def list_for(tenant_id: str) -> list[dict]:
                     "scopes": d.get("scopes") or [], "created_at": d.get("created_at"),
                     "expires_at": exp, "last_used_at": d.get("last_used_at"),
                     "last_used_ip": d.get("last_used_ip"), "calls": d.get("calls", 0),
-                    "ip_allowlist": d.get("ip_allowlist") or [],
+                    "ip_allowlist": d.get("ip_allowlist") or [], "system": d.get("system"),
                     "sensitive": bool(set(d.get("scopes") or []) & SENSITIVE_SCOPES),
                     "expired": bool(exp and _aware(exp) <= _now()),
                     "revoked": bool(d.get("revoked_at"))})

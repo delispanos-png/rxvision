@@ -5,7 +5,7 @@
 
 ## Τι κάνει
 Διαβάζει (ποτέ δεν γράφει) από το SoftOne του φαρμακείου, μέσω των custom JS `RxVision/get_params`,
-`get_items`, `get_stocks` στο `https://<domain>.oncloud.gr/s1services`, και ενημερώνει την Αποθήκη
+`get_items`, `get_stocks`, `get_sales` στο `https://<domain>.oncloud.gr/s1services`, και ενημερώνει την Αποθήκη
 (`pharmacy_products`).
 
 ## Ρύθμιση (adminpanel)
@@ -52,3 +52,10 @@ None (Connect παραλείπει), `/warehouse/move` → 409 `erp_managed`, `s
 Φαρμακοποιός: `GET /catalog/warehouse` → `erp` (κατάσταση, χωρίς στοιχεία σύνδεσης).
 
 Τεστ: `backend/tests/test_softone_erp.py` (ψεύτικο ERP με httpx.MockTransport).
+
+## Πωλήσεις (`get_sales`) και σχέση με το «Εμπορικό πρόγραμμα» (10/12/2026)
+Η γέφυρα είναι η μορφή «softone_bridge» του εμπορικού προγράμματος (docs/commercial-systems.md). Μετά τα
+είδη/απόθεμα τραβά και πωλήσεις → `pos_sales` μέσω `services/pos_sales.upsert` (ίδιο σημείο με το Partner API).
+Προδιαγραφή για τον διαχειριστή του ERP: docs/softone-get-sales-spec.md. Σφάλμα πωλήσεων δεν ρίχνει τον
+συγχρονισμό· φαίνεται στο `last_result.sales`.
+

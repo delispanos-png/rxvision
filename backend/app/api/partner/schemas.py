@@ -115,6 +115,29 @@ class StockMovementIn(BaseModel):
     }}}
 
 
+class ItemIn(BaseModel):
+    """One product as your system holds it. Fields you omit are left unchanged."""
+    ref: str = Field(description="**Your** stable id for this product (item code). Our key for it.",
+                     examples=["102233"], max_length=64)
+    barcode: str = Field(description="Primary barcode (EAN).", examples=["5201234567890"], max_length=40)
+    barcodes: list[str] = Field(default_factory=list, max_length=20,
+                                description="Alternative barcodes of the same product.")
+    name: str | None = Field(default=None, max_length=200, examples=["DEPON 500MG TAB 20"])
+    retail_cents: int | None = Field(default=None, ge=0, description="Retail price in cents.",
+                                     examples=[350])
+    wholesale_cents: int | None = Field(default=None, ge=0, description="Cost/wholesale price in cents.",
+                                        examples=[241])
+    vat_pct: int | None = Field(default=None, ge=0, le=30, description="VAT rate, e.g. `6` or `24`.",
+                                examples=[6])
+    price_includes_vat: bool | None = Field(default=None,
+                                            description="Whether `retail_cents` includes VAT (default true).")
+    stock_qty: int | None = Field(default=None, description="Units **available** now (negative → 0).",
+                                  examples=[14])
+    unit: str | None = Field(default=None, max_length=20, examples=["ΤΕΜ"])
+    active: bool = Field(default=True, description="`false` when you deactivate or delete the item. "
+                                                   "We never delete — we mark it inactive.")
+
+
 class Execution(BaseModel):
     """One prescription dispensing. **No patient identity is included.**"""
     id: str = Field(description="RxVision id for this dispensing.")
@@ -190,6 +213,13 @@ class SaleIn(BaseModel):
         default=None,
         description="Your own customer id, **if** the sale was linked to a known customer. "
                     "Never send a national id (ΑΜΚΑ) or a name here.")
+    cancelled: bool = Field(
+        default=False,
+        description="`true` if the receipt was cancelled in your system. Send the same `external_id` "
+                    "again with `cancelled: true` — it stays on record but leaves every total.")
+    doc_no: str | None = Field(
+        default=None, description="Your printed document number, so the pharmacist can find it in your "
+                                  "system. Optional.", examples=["ΑΛΠ-Α 000412"])
 
     model_config = {"json_schema_extra": {"example": {
         "external_id": "POS-2026-0009412",

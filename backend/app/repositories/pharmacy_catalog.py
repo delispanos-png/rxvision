@@ -21,8 +21,10 @@ from app.services.softone_erp import ERP_OWNED
 
 
 def is_erp(p: dict | None) -> bool:
-    """Είδος που διαχειρίζεται το SoftOne ERP του φαρμακείου (services/softone_erp.py)."""
-    return isinstance((p or {}).get("erp_mtrl"), int)
+    """Είδος που διαχειρίζεται το εμπορικό πρόγραμμα του φαρμακείου: γέφυρα SoftOne (`erp_mtrl`) ή
+    πρόγραμμα μέσω Partner API (`erp_source`) — services/commercial_systems.py. ΕΝΑ σημείο κλειδώματος."""
+    p = p or {}
+    return isinstance(p.get("erp_mtrl"), int) or bool(p.get("erp_source"))
 
 #: Είδος που ήρθε από ΕΜΑΣ (έτοιμος κατάλογος / νυχτερινή ενημέρωση / δείγμα). Γράφεται ΜΟΝΟ στη
 #: δημιουργία και δεν αλλάζει ποτέ — ό,τι κι αν κάνει μετά ο φαρμακοποιός στο είδος.
@@ -702,7 +704,7 @@ class PharmacyCatalogRepository(BaseRepository):
         idle, used = [], []
         # Είδος που πέρασε στο SoftOne ERP του φαρμακείου είναι πλέον ΔΙΚΟ του: ούτε σβήνεται ούτε κλειδώνει.
         async for p in col.find({"tenant_id": self.tenant_id, "origin": SEED_ORIGIN,
-                                 "erp_mtrl": {"$exists": False}},
+                                 "erp_mtrl": {"$exists": False}, "erp_source": {"$exists": False}},
                                 {"barcode": 1, "stock_qty": 1, "for_sale": 1, "user_edited_at": 1,
                                  "price_cents": 1, "seed_price_cents": 1, "catalog_locked": 1}):
             bc = p.get("barcode")

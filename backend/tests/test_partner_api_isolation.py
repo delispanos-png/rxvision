@@ -19,7 +19,9 @@ import pytest
 APP = pathlib.Path(__file__).resolve().parents[1] / "app"
 PARTNER = APP / "api" / "partner"
 #: Υπηρεσίες που ΥΠΑΡΧΟΥΝ ΑΠΟΚΛΕΙΣΤΙΚΑ για το API συνεργατών — ίδιοι κανόνες, κι αν ζουν αλλού.
-PARTNER_SERVICES = [APP / "services" / "partner_customers.py"]
+PARTNER_SERVICES = [APP / "services" / "partner_customers.py",
+                    # 1.3.0: ΕΝΑ σημείο εγγραφής πωλήσεων (API + γέφυρα SoftOne) και ειδών μέσω API
+                    APP / "services" / "pos_sales.py", APP / "services" / "commercial_systems.py"]
 
 #: Συλλογές που ΑΝΗΚΟΥΝ σε φαρμακείο. Πρόσβαση χωρίς `tenant_id` = διαρροή.
 TENANT_COLLECTIONS = {
@@ -190,7 +192,13 @@ def test_money_movements_are_idempotent():
     πελάτη, ή χαρίζει δύο φορές πόντους που πληρώνει το φαρμακείο."""
     src = (PARTNER / "v1.py").read_text()
     tree = ast.parse(src)
-    for name, needle in (("loyalty_redeem", "dedup"), ("sales", "dedup_key")):
+    # 1.3.0: το `sales` γράφει ΜΟΝΟ μέσω `pos_sales.upsert` (κοινό με τη γέφυρα SoftOne)· η πίστωση
+    # πόντων με `dedup_key` ζει εκεί — ελέγχουμε και τα δύο, ώστε η εγγύηση να μη χαθεί σιωπηλά.
+    svc = ast.parse((APP / "services" / "pos_sales.py").read_text())
+    credit = next(n for n in ast.walk(svc)
+                  if isinstance(n, ast.AsyncFunctionDef) and n.name == "_credit_loyalty")
+    assert "dedup_key" in ast.unparse(credit), "Η πίστωση πόντων πώλησης χωρίς κλειδί ιδεμποτεντίας."
+    for name, needle in (("loyalty_redeem", "dedup"), ("sales", "pos_sales.upsert")):
         fn = next((n for n in ast.walk(tree)
                    if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name),
                   None)

@@ -205,6 +205,8 @@ INDEXES: list[tuple[str, list[tuple[str, int]], dict]] = [
     #  · SoftOne ERP: κάθε σελίδα αποθέματος ενημερώνει ανά erp_mtrl (services/softone_erp.py)
     ("pharmacy_products", [("tenant_id", 1), ("erp_mtrl", 1)],
      {"partialFilterExpression": {"erp_mtrl": {"$type": "int"}}}),
+    ("pharmacy_products", [("tenant_id", 1), ("erp_source", 1), ("erp_ref", 1)],
+     {"partialFilterExpression": {"erp_source": {"$type": "string"}}}),
     #  · «νέοι πελάτες σήμερα»: ύπαρξη προηγούμενης εκτέλεσης ανά πελάτη
     ("prescription_executions", [("tenant_id", 1), ("patient_ref", 1), ("executed_at", -1)], {}),
     #  · self-heal «άυλη»: εκτελέσεις χωρίς details.intangible (ερώτημα `None` → χρησιμοποιεί index)

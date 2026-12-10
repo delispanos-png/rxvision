@@ -16,7 +16,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 #: Έκδοση ΤΟΥ API — SINGLE SOURCE OF TRUTH. Τη διαβάζουν και το Swagger και το `GET /v1/ping`,
 #: ώστε να μην μπορούν ΠΟΤΕ να διαφωνήσουν. Ο κανόνας είναι στο `create_partner_app()`.
-API_VERSION = "1.2.1"
+API_VERSION = "1.3.0"
 
 DESCRIPTION = """
 Welcome to the **RxVision Partner API**.
@@ -29,7 +29,8 @@ stock, prescription dispensings and e-shop orders.
 ## 1. Getting started in three steps
 
 **Step 1 — Get a key.** The key is issued by **the pharmacist**, from
-*Settings → API keys* inside RxVision. They choose what it may do (scopes) and hand you the key:
+*Settings → API keys* inside RxVision (or, for a commercial/ERP system, from *Settings → Commercial
+system*, which pre-selects the right scopes). They choose what it may do (scopes) and hand you the key:
 
 ```
 rxv_live_8tKm2pQvXn4RsYbW9cFhJ3dLgE7aZuNt
@@ -214,6 +215,28 @@ version keeps serving while you migrate. So `1.x` will never break your integrat
 ---
 
 ## 10. Changelog
+
+### 1.3.0 — 10/12/2026
+**Commercial systems — your ERP can now run the pharmacy's warehouse and send every receipt.**
+
+*New — `POST /v1/items` (`items:write`)*
+- Send products, prices, VAT and available stock from your system. Your items lock in RxVision: the
+  fields you own (name, prices, VAT, stock, active, barcodes) cannot be changed by the pharmacist or by any
+  other key. Existing items are matched by barcode the first time and keep their photos and e-shop
+  settings. Requires the pharmacy to have chosen your system in RxVision.
+
+*Changed — `POST /v1/sales`*
+- Resending an `external_id` with **different** content now replaces the stored sale (`updated` in the
+  response). An identical resend is still `duplicate`.
+- New optional `cancelled` (keep the receipt, drop it from totals) and `doc_no` (your printed number).
+
+*Changed — `POST /v1/stock/movements`*
+- Movements on an item owned by the pharmacy's commercial system (SoftOne bridge or another system's
+  key) are rejected per line with `erp_managed`. Items nobody owns behave exactly as before.
+
+*Settings — Commercial system*
+- The pharmacist can now issue a ready-made key for your system from *Settings → Commercial system*,
+  with exactly the scopes you need and nothing touching health data.
 
 ### 1.2.1 — 03/12/2026
 **Loyalty — points from a sale now follow the pharmacy's own offers.**

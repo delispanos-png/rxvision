@@ -11,7 +11,7 @@ import { fmtEur, fmtNum, fmtDate, fmtDateTime } from "@/lib/formatters";
 import { KpiCard } from "@/components/kpi/KpiCard";
 import { DataTable, type Column } from "@/components/tables/DataTable";
 import { PharmacyOneBox } from "@/components/admin/PharmacyOneBox";
-import { SoftOneErpBox } from "@/components/admin/SoftOneErpBox";
+import { CommercialSystemBox } from "@/components/admin/CommercialSystemBox";
 
 type User = { external_user_id: string; email: string; first_name: string; last_name: string; role: string; is_active: boolean; last_login_at: string | null };
 type BillingInfo = { name?: string; afm?: string; doy?: string; address?: string; city?: string; postal_code?: string; email?: string; billing_email?: string; phone?: string };
@@ -449,7 +449,7 @@ export default function TenantCardPage() {
             )}
           </div>
           )}
-          {t.country !== "CY" && <SoftOneErpBox tenantId={id} />}
+          {t.country !== "CY" && <CommercialSystemBox tenantId={id} />}
         </div>
       </div>
 
