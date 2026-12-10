@@ -8,8 +8,9 @@
 ΔΟΜΗ
 - `erp_connections` (πλατφόρμα, χωρίς tenant_id): μία εγκατάσταση ERP = domain + στοιχεία εισόδου
   (ίδια για όλα τα φαρμακεία της). Ο κωδικός κρυπτογραφείται (Κλειδί Μυστικών), δεν επιστρέφεται ποτέ.
-- `tenants.softone_erp`: ποια σύνδεση + εταιρεία/υποκατάστημα/αποθήκη διάλεξε ο admin για το
-  φαρμακείο, και η κατάσταση των συγχρονισμών (`items_last_sync`/`stocks_last_sync` = ώρα του ERP).
+- `tenants.softone_erp`: ποια σύνδεση όρισε ο ADMIN (`assign`) + τι ρύθμισε ο ΦΑΡΜΑΚΟΠΟΙΟΣ (`configure`:
+  εταιρεία/υποκατάστημα, μία ή ΠΟΛΛΕΣ αποθήκες, τι συγχρονίζεται, διαθέσιμο ή φυσικό απόθεμα) και η κατάσταση
+  των συγχρονισμών (`items_last_sync`, `stocks_last_syncs[<αποθήκη>]`, `sales_last_sync` = ώρα του ERP).
 
 ΚΥΡΙΟΤΗΤΑ (απόφαση ιδιοκτήτη 10/12/2026): για όσα είδη έρχονται από το ERP (`erp_mtrl`), το ERP είναι
 η ΜΟΝΗ πηγή για `ERP_OWNED` (όνομα, τιμές, ΦΠΑ, απόθεμα, ενεργό). Το κλείδωμα αυτών των πεδίων ζει
@@ -113,10 +114,15 @@ async def save_connection(data: dict, conn_id: str | None = None) -> dict:
     domain = (data.get("domain") or "").strip().lower()
     if not valid_domain(domain):
         raise ValueError("bad_domain")
-    try:
-        company, branch = int(data.get("setup_company")), int(data.get("setup_branch"))
-    except (TypeError, ValueError):
-        raise ValueError("bad_setup") from None
+    def _opt(v: Any) -> int | None:
+        try:
+            return int(v) if v not in (None, "") else None
+        except (TypeError, ValueError):
+            return None
+    # Εταιρεία/υποκατάστημα «ρύθμισης» = ΠΡΟΑΙΡΕΤΙΚΑ (10/12/2026): χωρίς αυτά, η είσοδος γίνεται σε δύο
+    # βήματα (login → authenticate με την πρώτη εταιρεία του χρήστη). Την επιλογή του φαρμακείου την κάνει
+    # ο ίδιος ο φαρμακοποιός (configure), όχι ο admin.
+    company, branch = _opt(data.get("setup_company")), _opt(data.get("setup_branch"))
     doc: dict[str, Any] = {
         "name": (data.get("name") or domain).strip()[:80], "domain": domain,
         "username": (data.get("username") or "").strip()[:80],
@@ -188,7 +194,7 @@ def classify(msg: str) -> str:
 
 # clientID ανά (σύνδεση, εταιρεία, υποκατάστημα) — δεμένο σε COMPANY/BRANCH, ζει όσο η διεργασία.
 # Είναι διαπιστευτήριο: μόνο στη μνήμη, ποτέ σε βάση/log/οθόνη.
-_SESSIONS: dict[tuple[str, int, int], str] = {}
+_SESSIONS: dict[tuple[str, int | None, int | None], str] = {}
 
 
 def _forget_sessions(conn_id: str) -> None:
@@ -196,19 +202,36 @@ def _forget_sessions(conn_id: str) -> None:
         _SESSIONS.pop(k, None)
 
 
-async def _login(client: httpx.AsyncClient, conn: dict, company: int, branch: int) -> str:
+async def _login(client: httpx.AsyncClient, conn: dict, company: int | None, branch: int | None) -> str:
+    """Με εταιρεία/υποκατάστημα: είσοδος σε ένα βήμα. Χωρίς (π.χ. για τη λίστα επιλογών, πριν διαλέξει ο
+    φαρμακοποιός): `login` → `objs` (εταιρείες του χρήστη) → `authenticate` με εκείνη του REFID, αλλιώς την πρώτη."""
     from app.services.platform_secrets import pdec
-    r = await _post(client, base_url(conn["domain"]), {
-        "service": "login", "username": conn.get("username"), "password": pdec(conn.get("password")),
-        "appId": conn.get("app_id"), "COMPANY": str(company), "BRANCH": str(branch),
-        "MODULE": "0", "REFID": conn.get("refid")})
+    url = base_url(conn["domain"])
+    body: dict[str, Any] = {"service": "login", "username": conn.get("username"),
+                            "password": pdec(conn.get("password")), "appId": conn.get("app_id")}
+    if company is not None:
+        body.update({"COMPANY": str(company), "BRANCH": str(branch), "MODULE": "0", "REFID": conn.get("refid")})
+    r = await _post(client, url, body)
     if not r.get("success") or not r.get("clientID"):
         raise ErpError("login", str(r.get("error") or "login failed"))
-    _SESSIONS[(conn["_id"], company, branch)] = r["clientID"]
-    return r["clientID"]
+    cid = r["clientID"]
+    if company is None:
+        objs = r.get("objs") or []
+        pick = next((o for o in objs if str(o.get("REFID")) == str(conn.get("refid"))), objs[0] if objs else None)
+        if not pick:
+            raise ErpError("login", "no company available for this user")
+        a = await _post(client, url, {"service": "authenticate", "clientID": cid,
+                                      "COMPANY": str(pick.get("COMPANY")), "BRANCH": str(pick.get("BRANCH")),
+                                      "MODULE": str(pick.get("MODULE") or "0"),
+                                      "REFID": str(pick.get("REFID") or conn.get("refid"))})
+        if not a.get("success") or not a.get("clientID"):
+            raise ErpError("login", str(a.get("error") or "authenticate failed"))
+        cid = a["clientID"]
+    _SESSIONS[(conn["_id"], company, branch)] = cid
+    return cid
 
 
-async def call(client: httpx.AsyncClient, conn: dict, company: int, branch: int,
+async def call(client: httpx.AsyncClient, conn: dict, company: int | None, branch: int | None,
                fn: str, body: dict | None = None) -> dict:
     """Κλήση `RxVision/<fn>`. Σφάλμα συνεδρίας → νέα είσοδος + ΜΙΑ επανάληψη."""
     url = f"{base_url(conn['domain'])}/JS/RxVision/{fn}"
@@ -229,12 +252,12 @@ async def call(client: httpx.AsyncClient, conn: dict, company: int, branch: int,
 
 # ── ρύθμιση φαρμακείου ───────────────────────────────────────────────────────────────────────
 async def get_params(conn_id: str) -> dict:
-    """Εταιρείες → υποκαταστήματα/αποθήκες, με τα στοιχεία ΡΥΘΜΙΣΗΣ της σύνδεσης."""
+    """Εταιρείες → υποκαταστήματα/αποθήκες (για τις επιλογές του φαρμακοποιού)."""
     conn = await get_connection(conn_id)
     if not conn:
         raise ErpError("not_configured")
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
-        r = await call(client, conn, int(conn["setup_company"]), int(conn["setup_branch"]), "get_params")
+        r = await call(client, conn, conn.get("setup_company"), conn.get("setup_branch"), "get_params")
     return {"companies": [{"company": c.get("company"), "name": c.get("name"),
                            "branches": c.get("branches") or [], "whouses": c.get("whouses") or []}
                           for c in r.get("data") or []]}
@@ -254,38 +277,93 @@ def _name_of(rows: list[dict], key: str, val: int) -> str | None:
     return next((r.get("name") for r in rows if r.get(key) == val), None)
 
 
-async def link(tenant_id: str, *, connection_id: str, company: int, branch: int, whouse: int) -> dict:
-    """Ο admin διάλεξε εταιρεία/υποκατάστημα/αποθήκη. Επικυρώνεται με το ΙΔΙΟ το ERP (get_params) και
-    δοκιμάζεται είσοδος με την επιλογή. Αλλαγή επιλογής ⇒ μηδενισμός συγχρονισμών (πλήρης λήψη)."""
-    params = await get_params(connection_id)
+_RESET = {"items_last_sync": None, "stocks_last_syncs": None, "stocks_full_at": None,
+          "sales_last_sync": None, "sales_backfill_next": None, "sales_backfill_started": None}
+STOCK_BASIS = ("available", "stock")
+
+
+def whouses_of(st: dict) -> list[int]:
+    ws = st.get("whouses")
+    if ws:
+        return [int(w) for w in ws]
+    return [int(st["whouse"])] if st.get("whouse") is not None else []
+
+
+async def assign(tenant_id: str, connection_id: str) -> dict:
+    """ADMIN: ποια εγκατάσταση ERP ανήκει στο φαρμακείο. Τίποτα δεν συγχρονίζεται πριν ρυθμίσει ο
+    φαρμακοποιός (configure). Αλλαγή εγκατάστασης ⇒ σβήνει η ρύθμιση και οι συγχρονισμοί."""
+    if not await get_connection(connection_id):
+        raise ErpError("not_configured")
+    cur = await state(tenant_id)
+    if cur.get("connection_id") == connection_id:
+        return cur
+    await shared_db()["tenants"].update_one({"_id": tenant_id}, {"$set": {STATE: {
+        "connection_id": connection_id, "enabled": True, "linked_at": _now()}}})
+    return await state(tenant_id)
+
+
+async def configure(tenant_id: str, *, company: int, branch: int, whouses: list[int], sync_items: bool = True,
+                    sync_stock: bool = True, sync_sales: bool = True, stock_basis: str = "available",
+                    by: str | None = None) -> dict:
+    """ΦΑΡΜΑΚΟΠΟΙΟΣ: «τι θέλεις να ενημερώνω και πώς». Επικύρωση με το ΙΔΙΟ το ERP (get_params) + δοκιμαστική
+    είσοδος. Απόθεμα = ΑΘΡΟΙΣΜΑ των επιλεγμένων αποθηκών. Αλλαγή εταιρείας/αποθηκών/τρόπου ⇒ πλήρης λήψη."""
+    st = await state(tenant_id)
+    if not st.get("connection_id"):
+        raise ErpError("not_linked")
+    whouses = list(dict.fromkeys(int(w) for w in whouses))
+    if not whouses:
+        raise ErpError("setup_whouse", "no warehouse selected")
+    if stock_basis not in STOCK_BASIS:
+        raise ErpError("bad_option", "stock_basis")
+    if sync_stock and not sync_items:
+        raise ErpError("stock_needs_items")
+    if not (sync_items or sync_sales):
+        raise ErpError("nothing_selected")
+    params = await get_params(st["connection_id"])
     comp = next((c for c in params["companies"] if c["company"] == company), None)
     if not comp:
         raise ErpError("setup_company", f"company {company}")
     if not any(b.get("branch") == branch for b in comp["branches"]):
         raise ErpError("setup_company", f"branch {branch}")
-    if not any(w.get("whouse") == whouse for w in comp["whouses"]):
-        raise ErpError("setup_whouse", f"whouse {whouse}")
-    conn = await get_connection(connection_id)
+    bad = [w for w in whouses if not any(x.get("whouse") == w for x in comp["whouses"])]
+    if bad:
+        raise ErpError("setup_whouse", f"whouse {bad[0]}")
+    conn = await get_connection(st["connection_id"])
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
         await _login(client, conn, company, branch)
-    cur = await state(tenant_id)
-    same = (cur.get("connection_id"), cur.get("company"), cur.get("whouse")) == (connection_id, company, whouse)
-    patch = {"connection_id": connection_id, "company": company, "branch": branch, "whouse": whouse,
-             "company_name": comp.get("name"), "branch_name": _name_of(comp["branches"], "branch", branch),
-             "whouse_name": _name_of(comp["whouses"], "whouse", whouse), "linked_at": _now(),
-             "enabled": True if not same else cur.get("enabled", True)}
+    same = ((st.get("company"), st.get("branch"), whouses_of(st), st.get("stock_basis", "available"))
+            == (company, branch, whouses, stock_basis))
+    patch: dict[str, Any] = {
+        "company": company, "branch": branch, "whouses": whouses, "whouse": whouses[0],
+        "company_name": comp.get("name"), "branch_name": _name_of(comp["branches"], "branch", branch),
+        "whouse_names": [_name_of(comp["whouses"], "whouse", w) or str(w) for w in whouses],
+        "sync_items": bool(sync_items), "sync_stock": bool(sync_stock), "sync_sales": bool(sync_sales),
+        "stock_basis": stock_basis, "configured_at": _now(), "configured_by": by}
     if not same:
-        patch.update({"items_last_sync": None, "stocks_last_sync": None, "stocks_full_at": None,
-                      "sales_last_sync": None, "sales_backfill_next": None, "sales_backfill_started": None})
+        patch.update(_RESET)
     await _set_state(tenant_id, patch)
+    await _apply_stock_ownership(tenant_id, bool(sync_stock))
     return await state(tenant_id)
+
+
+async def _apply_stock_ownership(tenant_id: str, owned: bool) -> None:
+    """Απόθεμα ΚΛΕΙΣΤΟ στη ρύθμιση ⇒ ο φαρμακοποιός το διαχειρίζεται ο ίδιος (`erp_stock_free`)."""
+    from app.repositories.pharmacy_catalog import PharmacyCatalogRepository
+    repo = PharmacyCatalogRepository(tenant_id=tenant_id)
+    if owned:
+        await repo.update_many({"erp_mtrl": {"$type": "int"}, "erp_stock_free": True},
+                               {"$unset": {"erp_stock_free": ""}})
+    else:
+        await repo.update_many({"erp_mtrl": {"$type": "int"}, "erp_stock_free": {"$ne": True}},
+                               {"$set": {"erp_stock_free": True}})
 
 
 async def unlink(tenant_id: str) -> dict:
     """Αποσύνδεση: τα είδη ΜΕΝΟΥΝ (με τις τελευταίες τιμές/απόθεμα) και ξεκλειδώνουν για τον φαρμακοποιό."""
     from app.repositories.pharmacy_catalog import PharmacyCatalogRepository
     res = await PharmacyCatalogRepository(tenant_id=tenant_id).update_many(
-        {"erp_mtrl": {"$exists": True}}, {"$unset": {"erp_mtrl": "", "erp_stock": ""}})
+        {"erp_mtrl": {"$exists": True}}, {"$unset": {"erp_mtrl": "", "erp_stock": "", "erp_wh": "",
+                                                     "erp_stock_free": ""}})
     await shared_db()["tenants"].update_one({"_id": tenant_id}, {"$unset": {STATE: ""}})
     return {"ok": True, "released": getattr(res, "modified_count", 0)}
 
@@ -296,7 +374,8 @@ async def set_enabled(tenant_id: str, enabled: bool) -> None:
 
 async def due_tenants() -> list[str]:
     return [t["_id"] async for t in shared_db()["tenants"].find(
-        {f"{STATE}.enabled": True, f"{STATE}.connection_id": {"$exists": True}}, {"_id": 1})]
+        {f"{STATE}.enabled": True, f"{STATE}.connection_id": {"$exists": True},
+         f"{STATE}.company": {"$exists": True}}, {"_id": 1})]
 
 
 # ── είδος ERP → pharmacy_products ─────────────────────────────────────────────────────────────
@@ -332,18 +411,19 @@ def default_type(vat_percent: Any) -> str:
         return "parapharmacy"
 
 
-def stock_fields(s: dict | None) -> dict:
-    """Απόθεμα RxVision = ΔΙΑΘΕΣΙΜΟ (απόθεμα − δεσμευμένο σε ανοιχτές παραγγελίες), ποτέ αρνητικό·
-    τα τρία νούμερα του ERP κρατιούνται αυτούσια για την οθόνη."""
-    if not isinstance(s, dict):
-        return {}
-    def n(k: str) -> float:
-        try:
-            return float(s.get(k) or 0)
-        except (TypeError, ValueError):
-            return 0.0
-    return {"stock_qty": max(0, int(n("available"))),
-            "erp_stock": {"stock": n("stock"), "reserved": n("reserved"), "available": n("available")}}
+def _num(s: dict, k: str) -> float:
+    try:
+        return float(s.get(k) or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def stock_fields(per_wh: dict[str, dict], basis: str = "available") -> dict:
+    """Απόθεμα RxVision = ΑΘΡΟΙΣΜΑ των επιλεγμένων αποθηκών· `available` = απόθεμα − δεσμευμένα σε ανοιχτές
+    παραγγελίες (προεπιλογή), `stock` = φυσικό. Ποτέ αρνητικό. Τα νούμερα του ERP κρατιούνται για την οθόνη."""
+    tot = {k: round(sum(_num(v, k) for v in per_wh.values()), 3) for k in ("stock", "reserved", "available")}
+    return {"stock_qty": max(0, int(tot["available" if basis == "available" else "stock"])),
+            "erp_stock": tot, "erp_wh": per_wh}
 
 
 def to_fields(it: dict) -> dict:
@@ -362,11 +442,10 @@ def to_fields(it: dict) -> dict:
         out["vat_rate"] = int(round(float(it["vat_percent"])))
     except (KeyError, TypeError, ValueError):
         pass
-    out.update(stock_fields(it.get("stock")))
     return out
 
 
-async def apply_items(tenant_id: str, rows: list[dict]) -> dict:
+async def apply_items(tenant_id: str, rows: list[dict], *, stock_owned: bool = True) -> dict:
     """Upsert μιας σελίδας ειδών. Ταίριασμα: `erp_mtrl` → αλλιώς barcode (κύριο/εναλλακτικό) ενός
     υπάρχοντος είδους που ΔΕΝ ανήκει ήδη σε άλλο είδος του ERP (τότε: σύγκρουση, παραλείπεται)."""
     from app.repositories.pharmacy_catalog import PharmacyCatalogRepository
@@ -419,6 +498,8 @@ async def apply_items(tenant_id: str, rows: list[dict]) -> dict:
                "created_at": _now(), "updated_at": _now()}
         doc.setdefault("type", default_type(it.get("vat_percent")))
         doc.setdefault("stock_qty", 0)
+        if not stock_owned:
+            doc["erp_stock_free"] = True     # απόθεμα κλειστό στη ρύθμιση → το διαχειρίζεται ο φαρμακοποιός
         jobs.append(repo.update_one({"barcode": primary}, {"$setOnInsert": doc}, upsert=True))
         for b in [primary, *alts]:       # διπλό barcode στην ίδια σελίδα → σύγκρουση, όχι δεύτερο είδος
             by_bc.setdefault(b, {"barcode": primary, "erp_mtrl": mtrl})
@@ -428,20 +509,29 @@ async def apply_items(tenant_id: str, rows: list[dict]) -> dict:
     return stats
 
 
-async def apply_stocks(tenant_id: str, rows: list[dict]) -> int:
+async def apply_stocks(tenant_id: str, rows: list[dict], *, whouse: int, whouses: list[int],
+                       basis: str = "available") -> int:
+    """Απόθεμα ΜΙΑΣ αποθήκης → ενημέρωση του ανά-αποθήκη χάρτη (`erp_wh`) και του αθροίσματος (`stock_qty`)."""
     from app.repositories.pharmacy_catalog import PharmacyCatalogRepository
     repo = PharmacyCatalogRepository(tenant_id=tenant_id)
+    rows = [r for r in rows if r.get("id") is not None]
+    if not rows:
+        return 0
+    docs = await repo.find_all({"erp_mtrl": {"$in": [int(r["id"]) for r in rows]}})
+    by = {d["erp_mtrl"]: d for d in docs if isinstance(d.get("erp_mtrl"), int)}
+    keep = {str(w) for w in whouses}
     jobs = []
     for r in rows:
-        if r.get("id") is None:
+        d = by.get(int(r["id"]))
+        if d is None:
             continue
-        jobs.append(repo.update_one({"erp_mtrl": int(r["id"])},
-                                    {"$set": {**stock_fields(r), "erp_synced_at": _now()}}))
-    n = 0
+        wh = {k: v for k, v in (d.get("erp_wh") or {}).items() if k in keep}
+        wh[str(whouse)] = {k: _num(r, k) for k in ("stock", "reserved", "available")}
+        jobs.append(repo.update_one({"erp_mtrl": d["erp_mtrl"]},
+                                    {"$set": {**stock_fields(wh, basis), "erp_synced_at": _now()}}))
     for i in range(0, len(jobs), 100):
-        res = await asyncio.gather(*jobs[i:i + 100])
-        n += sum(getattr(x, "matched_count", 0) for x in res)
-    return n
+        await asyncio.gather(*jobs[i:i + 100])
+    return len(jobs)
 
 
 # ── συγχρονισμός ─────────────────────────────────────────────────────────────────────────────
@@ -471,10 +561,11 @@ async def sync_items(tenant_id: str, client: httpx.AsyncClient, conn: dict, st: 
     async def page(rows: list[dict]) -> None:
         tot["fetched"] += len(rows)
         seen.update(int(r["id"]) for r in rows if r.get("id") is not None)
-        for k, v in (await apply_items(tenant_id, rows)).items():
+        for k, v in (await apply_items(tenant_id, rows, stock_owned=bool(st.get("sync_stock", True)))).items():
             tot[k] += v
 
-    body = {"stock": True, "whouse": int(st["whouse"]), **({"timestamp": since} if since else {})}
+    # Απόθεμα ΠΑΝΤΑ από τη get_stocks ανά αποθήκη (πολλές αποθήκες → άθροισμα), όχι από τα είδη.
+    body = {"stock": False, "whouse": whouses_of(st)[0], **({"timestamp": since} if since else {})}
     started = await _pages(client, conn, st, "get_items", body, page)
     if not since and seen:
         # Πλήρης λίστα = όλα τα ενεργά. Ό,τι είχαμε από το ERP και δεν ήρθε, απενεργοποιήθηκε όσο λείπαμε.
@@ -488,17 +579,24 @@ async def sync_items(tenant_id: str, client: httpx.AsyncClient, conn: dict, st: 
 
 
 async def sync_stocks(tenant_id: str, client: httpx.AsyncClient, conn: dict, st: dict, *, full: bool) -> dict:
-    since = None if full else st.get("stocks_last_sync")
+    """Κάθε επιλεγμένη αποθήκη με δικό της `timestamp` (`stocks_last_syncs[<whouse>]`)."""
+    whs = whouses_of(st)
+    basis = st.get("stock_basis") or "available"
+    cursors = dict(st.get("stocks_last_syncs") or {})
     tot = {"fetched": 0, "matched": 0}
+    for w in whs:
+        since = None if full else cursors.get(str(w))
 
-    async def page(rows: list[dict]) -> None:
-        tot["fetched"] += len(rows)
-        tot["matched"] += await apply_stocks(tenant_id, rows)
+        async def page(rows: list[dict], w: int = w) -> None:
+            tot["fetched"] += len(rows)
+            tot["matched"] += await apply_stocks(tenant_id, rows, whouse=w, whouses=whs, basis=basis)
 
-    body = {"whouse": int(st["whouse"]), **({"timestamp": since} if since else {})}
-    started = await _pages(client, conn, st, "get_stocks", body, page)
-    await _set_state(tenant_id, {"stocks_last_sync": started, **({"stocks_full_at": _now()} if not since else {})})
-    return {**tot, "full": not since}
+        body = {"whouse": w, **({"timestamp": since} if since else {})}
+        cursors[str(w)] = await _pages(client, conn, st, "get_stocks", body, page)
+        await _set_state(tenant_id, {"stocks_last_syncs": cursors})
+    if full:
+        await _set_state(tenant_id, {"stocks_full_at": _now()})
+    return {**tot, "full": full}
 
 
 # ── πωλήσεις (get_sales, docs/softone-get-sales-spec.md) ─────────────────────────────────────
@@ -582,9 +680,8 @@ async def sync_sales(tenant_id: str, client: httpx.AsyncClient, conn: dict, st: 
             res = await pos_sales.upsert(tenant_id, sale, source=ORIGIN)
             tot[res["status"]] += 1
 
-    wh = int(st["whouse"])
     if since:
-        started = await _pages(client, conn, st, "get_sales", {"whouse": wh, "timestamp": since}, page)
+        started = await _sales_pages(client, conn, st, {"timestamp": since}, page)
         await _set_state(tenant_id, {"sales_last_sync": started})
         if nightly:
             tot["removed"] = await _reconcile_sales(tenant_id, client, conn, st)
@@ -600,8 +697,8 @@ async def sync_sales(tenant_id: str, client: httpx.AsyncClient, conn: dict, st: 
             break
         ny, nm = (y + 1, 1) if m == 12 else (y, m + 1)
         last = (datetime(ny, nm, 1) - timedelta(days=1)).date()
-        got = await _pages(client, conn, st, "get_sales",
-                           {"whouse": wh, "from_date": f"{y}-{m:02d}-01", "to_date": last.isoformat()}, page)
+        got = await _sales_pages(client, conn, st, {"from_date": f"{y}-{m:02d}-01", "to_date": last.isoformat()},
+                                 page)
         started_at = started_at or got
         y, m = ny, nm
         await _set_state(tenant_id, {"sales_backfill_next": f"{y}-{m:02d}-01",
@@ -611,6 +708,16 @@ async def sync_sales(tenant_id: str, client: httpx.AsyncClient, conn: dict, st: 
                                      "sales_backfill_started": None})
         return {**tot, "full": True, "backfill": "done"}
     return {**tot, "full": True, "backfill": f"{y}-{m:02d}"}
+
+
+async def _sales_pages(client: httpx.AsyncClient, conn: dict, st: dict, body: dict, page) -> str | None:
+    """`get_sales` για ΚΑΘΕ επιλεγμένη αποθήκη (ένα παραστατικό σε δύο αποθήκες = ίδιο id → upsert «duplicate»).
+    Επιστρέφει το `server_time` της ΠΡΩΤΗΣ κλήσης (το νωρίτερο → τίποτα δεν χάνεται στο επόμενο timestamp)."""
+    first = None
+    for w in whouses_of(st):
+        t = await _pages(client, conn, st, "get_sales", {**body, "whouse": w}, page)
+        first = first or t
+    return first
 
 
 async def _reconcile_sales(tenant_id: str, client: httpx.AsyncClient, conn: dict, st: dict) -> int:
@@ -624,8 +731,7 @@ async def _reconcile_sales(tenant_id: str, client: httpx.AsyncClient, conn: dict
     async def page(rows: list[dict]) -> None:
         got.update(f"softone:{r['id']}" for r in rows if r.get("id") is not None)
 
-    await _pages(client, conn, st, "get_sales", {"whouse": int(st["whouse"]), "from_date": start.isoformat(),
-                                                 "to_date": today.isoformat()}, page)
+    await _sales_pages(client, conn, st, {"from_date": start.isoformat(), "to_date": today.isoformat()}, page)
     if not got:
         return 0
     lo = datetime(start.year, start.month, start.day, tzinfo=_ATHENS).astimezone(timezone.utc)
@@ -647,11 +753,14 @@ async def _sales_safe(tenant_id: str, client: httpx.AsyncClient, conn: dict, *, 
 
 async def sync_tenant(tenant_id: str, *, full: bool = False, full_stock: bool = False,
                       nightly: bool = False) -> dict:
-    """Ένας κύκλος για ένα φαρμακείο: είδη (με απόθεμα) → απόθεμα. Μία δουλειά ανά ERP τη φορά."""
+    """Ένας κύκλος για ένα φαρμακείο, ΟΠΩΣ το ρύθμισε ο φαρμακοποιός: είδη → απόθεμα (ανά αποθήκη) → πωλήσεις.
+    Μία δουλειά ανά ERP τη φορά."""
     from app.core import shared_cache
     st = await state(tenant_id)
     if not st.get("connection_id"):
         raise ErpError("not_linked")
+    if st.get("company") is None or not whouses_of(st):
+        raise ErpError("not_set_up")          # ο φαρμακοποιός δεν έχει ρυθμίσει ακόμη τι συγχρονίζεται
     conn = await get_connection(st["connection_id"])
     if not conn:
         raise ErpError("not_configured")
@@ -662,11 +771,15 @@ async def sync_tenant(tenant_id: str, *, full: bool = False, full_stock: bool = 
     await _set_state(tenant_id, {"running_since": started})
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT) as client:
-            items = await sync_items(tenant_id, client, conn, st, full=full)
-            st = await state(tenant_id)
-            # Αμέσως μετά από πλήρη λήψη ειδών (με απόθεμα) το απόθεμα είναι φρέσκο· αλλιώς ενημέρωση.
-            stocks = await sync_stocks(tenant_id, client, conn, st, full=full or full_stock)
-            sales = await _sales_safe(tenant_id, client, conn, nightly=nightly)
+            items = stocks = sales = None
+            if st.get("sync_items", True):
+                items = await sync_items(tenant_id, client, conn, st, full=full)
+                st = await state(tenant_id)
+            if st.get("sync_items", True) and st.get("sync_stock", True):
+                stocks = await sync_stocks(tenant_id, client, conn, st,
+                                           full=full or full_stock or not st.get("stocks_last_syncs"))
+            if st.get("sync_sales", True):
+                sales = await _sales_safe(tenant_id, client, conn, nightly=nightly)
         res = {"ok": True, "items": items, "stocks": stocks, "sales": sales}
         await _set_state(tenant_id, {"last_ok_at": started, "last_run_at": started, "last_result": res,
                                      "running_since": None})
@@ -711,7 +824,12 @@ async def warehouse_status(tenant_id: str) -> dict | None:
     if not st.get("connection_id"):
         return None
     r = st.get("last_result") or {}
-    return {"enabled": bool(st.get("enabled")), "company_name": st.get("company_name"),
-            "branch_name": st.get("branch_name"), "whouse_name": st.get("whouse_name"),
+    return {"enabled": bool(st.get("enabled")), "set_up": st.get("company") is not None,
+            "company": st.get("company"), "branch": st.get("branch"), "whouses": whouses_of(st),
+            "company_name": st.get("company_name"), "branch_name": st.get("branch_name"),
+            "whouse_names": st.get("whouse_names") or ([st["whouse_name"]] if st.get("whouse_name") else []),
+            "sync_items": st.get("sync_items", True), "sync_stock": st.get("sync_stock", True),
+            "sync_sales": st.get("sync_sales", True), "stock_basis": st.get("stock_basis", "available"),
+            "configured_at": st.get("configured_at"),
             "last_ok_at": st.get("last_ok_at"), "last_run_at": st.get("last_run_at"),
-            "ok": r.get("ok", None), "error": r.get("error")}
+            "running": bool(st.get("running_since")), "ok": r.get("ok", None), "error": r.get("error")}

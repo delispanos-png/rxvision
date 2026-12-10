@@ -2,7 +2,8 @@
 
 /* Adminpanel → «SoftOne ERP φαρμακείων»: οι εγκαταστάσεις SoftOne (domain + στοιχεία εισόδου) από τις
    οποίες τα ελληνικά φαρμακεία παίρνουν είδη και απόθεμα. Μία σύνδεση εξυπηρετεί όσα φαρμακεία έχει το
-   ERP· η επιλογή εταιρείας/υποκαταστήματος/αποθήκης γίνεται στην καρτέλα κάθε φαρμακείου.
+   ERP. Ο admin αναθέτει την εγκατάσταση στο φαρμακείο (καρτέλα φαρμακείου)· εταιρεία/υποκατάστημα/αποθήκες και
+   τι συγχρονίζεται τα ρυθμίζει ο ΦΑΡΜΑΚΟΠΟΙΟΣ (Ρυθμίσεις → Εμπορικό πρόγραμμα) — απόφαση ιδιοκτήτη 10/12/2026.
    Ο κωδικός γράφεται μόνο (κρυπτογραφημένος) και δεν εμφανίζεται ποτέ ξανά.
    Backend: api/v1/routers/admin.py (erp_connection_*) · services/softone_erp.py */
 
@@ -15,11 +16,10 @@ import { fmtDateTime } from "@/lib/formatters";
 import { ERP_ERR, erpErr } from "@/components/admin/SoftOneErpBox";
 
 type Conn = { id: string; name: string; domain: string; username: string; app_id: string; refid: string;
-  setup_company: number; setup_branch: number; has_password: boolean; updated_at?: string | null; tenants: number };
-type Form = { name: string; domain: string; username: string; password: string; app_id: string; refid: string;
-  setup_company: string; setup_branch: string };
+  has_password: boolean; updated_at?: string | null; tenants: number };
+type Form = { name: string; domain: string; username: string; password: string; app_id: string; refid: string };
 
-const EMPTY: Form = { name: "", domain: "", username: "", password: "", app_id: "", refid: "", setup_company: "", setup_branch: "" };
+const EMPTY: Form = { name: "", domain: "", username: "", password: "", app_id: "", refid: "" };
 export default function SoftOneErpPage() {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["admin", "softone-erp"], queryFn: () => adminApi<{ items: Conn[] }>("/admin/softone-erp/connections") });
@@ -34,7 +34,7 @@ export default function SoftOneErpPage() {
       const { id, f } = edit;
       await adminApi(id ? `/admin/softone-erp/connections/${id}` : "/admin/softone-erp/connections", {
         method: id ? "PUT" : "POST",
-        body: JSON.stringify({ ...f, password: f.password || null, setup_company: Number(f.setup_company), setup_branch: Number(f.setup_branch) }) });
+        body: JSON.stringify({ ...f, password: f.password || null }) });
       setEdit(null); reload();
     } catch (e) { appAlert(erpErr(e)); }
     finally { setBusy(false); }
@@ -65,7 +65,7 @@ export default function SoftOneErpPage() {
         <div>
           <h1 className="flex items-center gap-2 text-xl font-semibold text-slate-800"><PlugZap className="h-6 w-6 text-brand-600" /> SoftOne ERP φαρμακείων</h1>
           <p className="text-sm text-slate-500">Τα φαρμακεία με SoftOne παίρνουν από εκεί είδη, τιμές και απόθεμα (μόνο ανάγνωση, κάθε 5′· πλήρες απόθεμα τη νύχτα).
-            Εδώ καταχωρείς την εγκατάσταση ERP· η επιλογή εταιρείας/αποθήκης γίνεται στην καρτέλα του φαρμακείου.</p>
+            Εδώ καταχωρείς την εγκατάσταση ERP και την αναθέτεις στο φαρμακείο από την καρτέλα του. Εταιρεία, αποθήκες και τι θα ενημερώνεται τα επιλέγει ο φαρμακοποιός από τις Ρυθμίσεις του.</p>
         </div>
         <button onClick={() => setEdit({ id: null, f: EMPTY })} className="inline-flex items-center gap-1.5 rounded-xl bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700"><Plus className="h-4 w-4" /> Νέα σύνδεση</button>
       </div>
@@ -74,7 +74,7 @@ export default function SoftOneErpPage() {
         <table className="w-full text-sm">
           <thead className="bg-slate-50 text-left text-xs text-slate-500"><tr>
             <th className="px-3 py-2">Όνομα</th><th className="px-3 py-2">Domain</th><th className="px-3 py-2">Χρήστης</th>
-            <th className="px-3 py-2">Ρύθμιση (εταιρεία/υποκ.)</th><th className="px-3 py-2">Φαρμακεία</th><th className="px-3 py-2">Ενημέρωση</th><th className="px-3 py-2" />
+            <th className="px-3 py-2">appId / REFID</th><th className="px-3 py-2">Φαρμακεία</th><th className="px-3 py-2">Ενημέρωση</th><th className="px-3 py-2" />
           </tr></thead>
           <tbody>
             {(q.data?.items ?? []).map((c) => (
@@ -82,12 +82,12 @@ export default function SoftOneErpPage() {
                 <td className="px-3 py-2 font-medium text-slate-800">{c.name}</td>
                 <td className="px-3 py-2 font-mono text-xs">{c.domain}.oncloud.gr</td>
                 <td className="px-3 py-2">{c.username}{!c.has_password && <span className="ml-1 text-rose-600">(χωρίς κωδικό)</span>}</td>
-                <td className="px-3 py-2">{c.setup_company} / {c.setup_branch}</td>
+                <td className="px-3 py-2">{c.app_id} / {c.refid}</td>
                 <td className="px-3 py-2">{c.tenants}</td>
                 <td className="px-3 py-2 text-xs text-slate-500">{c.updated_at ? fmtDateTime(c.updated_at) : "—"}</td>
                 <td className="px-3 py-2"><div className="flex justify-end gap-2">
                   <button disabled={busy} onClick={() => test(c)} className={btn}>Δοκιμή</button>
-                  <button disabled={busy} onClick={() => setEdit({ id: c.id, f: { name: c.name, domain: c.domain, username: c.username, password: "", app_id: c.app_id, refid: c.refid, setup_company: String(c.setup_company), setup_branch: String(c.setup_branch) } })} className={btn}>Επεξεργασία</button>
+                  <button disabled={busy} onClick={() => setEdit({ id: c.id, f: { name: c.name, domain: c.domain, username: c.username, password: "", app_id: c.app_id, refid: c.refid } })} className={btn}>Επεξεργασία</button>
                   <button disabled={busy || c.tenants > 0} onClick={() => del(c)} className={`${btn} text-rose-700`}>Διαγραφή</button>
                 </div></td>
               </tr>
@@ -100,16 +100,14 @@ export default function SoftOneErpPage() {
       {edit && (
         <div className="rounded-xl border border-slate-200 bg-white p-4">
           <div className="mb-3 text-sm font-semibold text-slate-700">{edit.id ? "Επεξεργασία σύνδεσης" : "Νέα σύνδεση ERP"}</div>
-          <p className="mb-3 text-xs text-slate-500">Τα στοιχεία τα δίνει ο διαχειριστής του ERP και είναι ίδια για όλα τα φαρμακεία του. Η «εταιρεία/υποκατάστημα ρύθμισης» είναι μία στην οποία μπορεί να μπει ο χρήστης (συνήθως η κύρια) — χρησιμοποιείται μόνο για τη λίστα επιλογών.</p>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <p className="mb-3 text-xs text-slate-500">Τα στοιχεία τα δίνει ο διαχειριστής του ERP και είναι ίδια για όλα τα φαρμακεία του.</p>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {F("name", "Όνομα (για εμάς)")}
             {F("domain", "Domain (…oncloud.gr)", { placeholder: "π.χ. dokoshome" })}
             {F("username", "Χρήστης")}
             {F("password", edit.id ? "Κωδικός (κενό = ίδιος)" : "Κωδικός", { type: "password" })}
             {F("app_id", "appId")}
             {F("refid", "REFID")}
-            {F("setup_company", "Εταιρεία ρύθμισης", { inputMode: "numeric" })}
-            {F("setup_branch", "Υποκατάστημα ρύθμισης", { inputMode: "numeric" })}
           </div>
           <div className="mt-3 flex gap-2">
             <button disabled={busy} onClick={save} className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-50">Αποθήκευση</button>

@@ -278,7 +278,7 @@ def stock_owner_block(prod: dict, api_system: str | None) -> str | None:
     """Γιατί ΔΕΝ επιτρέπεται κίνηση αποθέματος μέσω API σε αυτό το είδος (None = επιτρέπεται).
     Είδη της γέφυρας SoftOne: το απόθεμα το ορίζει ΜΟΝΟ το ERP. Είδη άλλου προγράμματος: μόνο εκείνο."""
     if isinstance(prod.get("erp_mtrl"), int):
-        return "erp_managed"
+        return None if prod.get("erp_stock_free") else "erp_managed"
     src = prod.get("erp_source")
     if src and src != api_system:
         return "erp_managed"

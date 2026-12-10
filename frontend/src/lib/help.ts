@@ -965,11 +965,11 @@ export const HELP: Record<string, Help> = {
       "Check that “last contact” appears in the list. If not, the system has not started yet.",
     ],
     tips: [
-      "Με SoftOne η σύνδεση γίνεται συνήθως απευθείας από εμάς, χωρίς κλειδί.",
+      "Με SoftOne: την άμεση σύνδεση την ενεργοποιούμε εμείς· εσύ πατάς «Ρύθμιση συγχρονισμού» και διαλέγεις αποθήκες (μία ή περισσότερες), τι ενημερώνεται και αν θέλεις διαθέσιμο ή φυσικό απόθεμα.",
       "Άλλαξες εταιρεία προγράμματος; Ανακάλεσε το παλιό κλειδί.",
     ],
     tips_en: [
-      "With SoftOne we usually connect directly, without a key.",
+      "With SoftOne: we enable the direct connection; you press «Set up sync» and choose warehouses (one or more), what to update and available or physical stock.",
       "Changed provider? Revoke the old key.",
     ],
     manual: "🏪 Εμπορικό πρόγραμμα",

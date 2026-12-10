@@ -12,11 +12,13 @@ import { fmtDateTime, fmtNum } from "@/lib/formatters";
 import { appAlert, appConfirm } from "@/store/dialogStore";
 import { useT } from "@/store/prefStore";
 import { CopyButton } from "@/components/ui/CopyButton";
+import { SoftOneBridgeSetup } from "@/components/settings/SoftOneBridgeSetup";
 
 type Key = { id: string; name: string; prefix: string; created_at: string; expires_at: string | null;
   last_used_at: string | null; calls: number; expired: boolean; revoked: boolean };
-type Bridge = { enabled: boolean; company_name?: string | null; branch_name?: string | null; whouse_name?: string | null;
-  last_ok_at?: string | null; ok?: boolean | null };
+type Bridge = { enabled: boolean; set_up: boolean; company_name?: string | null; branch_name?: string | null;
+  whouse_names: string[]; sync_items: boolean; sync_stock: boolean; sync_sales: boolean; stock_basis: string;
+  last_ok_at?: string | null; ok?: boolean | null; running?: boolean };
 type Data = { system: null | { id: string; name: string; method: string; instructions: string;
   scopes: Record<string, string>; free_sales: string }; bridge?: Bridge | null; keys?: Key[]; api_docs?: string };
 
@@ -26,7 +28,9 @@ export default function CommercialSystemPage() {
   const q = useQuery({ queryKey: ["commercial-system"], queryFn: () => api<Data>("/commercial-system") });
   const [fresh, setFresh] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [setup, setSetup] = useState(false);
   const s = q.data?.system;
+  const b = q.data?.bridge;
   const live = (q.data?.keys ?? []).filter((k) => !k.revoked && !k.expired);
 
   async function issue() {
@@ -69,17 +73,27 @@ export default function CommercialSystemPage() {
 
           {s.method === "softone_bridge" && (
             <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-4 text-sm text-indigo-900 dark:border-indigo-900/50 dark:bg-indigo-950/30 dark:text-indigo-100">
-              <b>{t("Άμεση σύνδεση με το SoftOne", "Direct SoftOne connection")}</b>
-              {q.data.bridge ? (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <b>{t("Άμεση σύνδεση με το SoftOne", "Direct SoftOne connection")}</b>
+                {b && <button onClick={() => setSetup(true)} className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700">
+                  {b.set_up ? t("Αλλαγή ρυθμίσεων", "Change settings") : t("Ρύθμιση συγχρονισμού", "Set up sync")}</button>}
+              </div>
+              {!b ? <div className="mt-1 text-xs">{t("Η σύνδεση ενεργοποιείται από την RxVision — θα ενημερωθείς μόλις είναι έτοιμη.", "RxVision enables the connection — you will be notified when it is ready.")}</div>
+                : !b.set_up ? <div className="mt-1 text-xs">{t("Η σύνδεση είναι έτοιμη. Πάτα «Ρύθμιση συγχρονισμού» και διάλεξε από ποια αποθήκη και τι θέλεις να ενημερώνεται.", "The connection is ready. Press «Set up sync» and choose which warehouse and what to update.")}</div>
+                : (
                 <div className="mt-1 space-y-0.5 text-xs">
-                  <div>{[q.data.bridge.company_name, q.data.bridge.branch_name, q.data.bridge.whouse_name].filter(Boolean).join(" · ")}</div>
-                  <div>{q.data.bridge.last_ok_at ? `${t("Τελευταία ενημέρωση", "Last update")}: ${fmtDateTime(q.data.bridge.last_ok_at)}` : t("Η πρώτη λήψη είναι σε εξέλιξη…", "First download in progress…")}
-                    {!q.data.bridge.enabled && ` · ${t("σε παύση", "paused")}`}{q.data.bridge.ok === false && ` · ${t("η τελευταία προσπάθεια απέτυχε — ξαναδοκιμάζει μόνο της", "last attempt failed — retrying automatically")}`}</div>
-                  <div className="opacity-80">{t("Το RxVision παίρνει μόνο του από το SoftOne είδη, τιμές, απόθεμα και πωλήσεις. Δεν χρειάζεται να κάνεις τίποτα. Το κλειδί παρακάτω χρειάζεται μόνο αν σου το ζητήσει η εταιρεία του SoftOne.", "RxVision pulls products, prices, stock and sales from SoftOne by itself. You need to do nothing. The key below is only needed if your SoftOne provider asks for it.")}</div>
+                  <div>{[b.company_name, b.branch_name].filter(Boolean).join(" · ")} · {t("αποθήκες", "warehouses")}: <b>{b.whouse_names.join(", ")}</b></div>
+                  <div>{t("Ενημερώνω", "Updating")}: {[b.sync_items && t("είδη και τιμές", "items and prices"),
+                    b.sync_items && b.sync_stock && (b.stock_basis === "stock" ? t("φυσικό απόθεμα", "physical stock") : t("διαθέσιμο απόθεμα", "available stock")),
+                    b.sync_sales && t("πωλήσεις", "sales")].filter(Boolean).join(" · ")}</div>
+                  <div>{b.running ? t("⏳ Συγχρονισμός σε εξέλιξη…", "⏳ Sync in progress…") : b.last_ok_at ? `${t("Τελευταία ενημέρωση", "Last update")}: ${fmtDateTime(b.last_ok_at)}` : t("Η πρώτη λήψη είναι σε εξέλιξη…", "First download in progress…")}
+                    {!b.enabled && ` · ${t("σε παύση", "paused")}`}{b.ok === false && ` · ${t("η τελευταία προσπάθεια απέτυχε — ξαναδοκιμάζει μόνη της", "last attempt failed — retrying automatically")}`}</div>
+                  <div className="opacity-80">{t("Από εδώ και πέρα το RxVision ενημερώνεται μόνο του, κάθε λίγα λεπτά. Το κλειδί παρακάτω χρειάζεται μόνο αν σου το ζητήσει η εταιρεία του SoftOne.", "From now on RxVision updates by itself every few minutes. The key below is only needed if your SoftOne provider asks for it.")}</div>
                 </div>
-              ) : <div className="mt-1 text-xs">{t("Η σύνδεση ρυθμίζεται από την RxVision — θα ενημερωθείς μόλις ενεργοποιηθεί.", "RxVision is setting up the connection — you will be notified when it is active.")}</div>}
+              )}
             </div>
           )}
+          <SoftOneBridgeSetup open={setup} onClose={() => setSetup(false)} onSaved={() => { setSetup(false); qc.invalidateQueries({ queryKey: ["commercial-system"] }); }} />
 
           <div className="rounded-xl border border-slate-200 p-4 text-sm dark:border-slate-700">
             <div className="mb-1 flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-100"><KeyRound className="h-4 w-4" /> {t(`Κλειδί σύνδεσης για ${s.name}`, `Connection key for ${s.name}`)}</div>

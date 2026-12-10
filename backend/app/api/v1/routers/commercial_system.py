@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
 
 from app.core.deps import TenantContext, require
 from app.repositories.base import jsonsafe
@@ -49,6 +50,71 @@ async def issue_key(ctx: TenantContext = Depends(require("settings:write"))):
     k = await api_keys.create(ctx.tenant_id, name=f"Εμπορικό: {s['name']}", scopes=s["scopes"],
                               by=ctx.user_id, ttl_days=api_keys.MAX_TTL_DAYS, system=s["id"])
     return k
+
+
+# ── Γέφυρα SoftOne: «τι θέλεις να ενημερώνω και πώς» (ρύθμιση από τον ΦΑΡΜΑΚΟΠΟΙΟ) ─────────────────
+class BridgeIn(BaseModel):
+    company: int
+    branch: int
+    whouses: list[int] = Field(..., min_length=1, max_length=20)
+    sync_items: bool = True
+    sync_stock: bool = True
+    sync_sales: bool = True
+    stock_basis: str = "available"
+
+
+def _bridge_fail(exc) -> HTTPException:
+    return HTTPException(status.HTTP_409_CONFLICT if exc.code in (
+        "not_linked", "stock_needs_items", "nothing_selected", "bad_option", "setup_company", "setup_whouse")
+        else status.HTTP_502_BAD_GATEWAY, detail={"error": exc.code, "detail": exc.detail})
+
+
+async def _bridge_state(ctx: TenantContext) -> dict:
+    from app.services import softone_erp as erp
+    s = await commercial_systems.tenant_system(ctx.tenant_id)
+    st = await erp.state(ctx.tenant_id)
+    if not s or s["method"] != "softone_bridge" or not st.get("connection_id"):
+        raise HTTPException(status.HTTP_409_CONFLICT, detail={
+            "error": "not_linked", "message": "Η άμεση σύνδεση με το SoftOne δεν έχει ενεργοποιηθεί ακόμη.",
+            "hint": "Επικοινώνησε μαζί μας για να την ενεργοποιήσουμε."})
+    return st
+
+
+@router.get("/commercial-system/bridge/options")
+async def bridge_options(ctx: TenantContext = Depends(require("settings:write"))):
+    """Εταιρείες → υποκαταστήματα/αποθήκες, ζωντανά από το ERP του φαρμακείου (ποτέ στοιχεία σύνδεσης)."""
+    from app.services import softone_erp as erp
+    st = await _bridge_state(ctx)
+    try:
+        params = await erp.get_params(st["connection_id"])
+    except erp.ErpError as exc:
+        raise _bridge_fail(exc) from None
+    return jsonsafe({**params, "current": await erp.warehouse_status(ctx.tenant_id)})
+
+
+@router.put("/commercial-system/bridge")
+async def bridge_configure(body: BridgeIn, ctx: TenantContext = Depends(require("settings:write"))):
+    from app.services import softone_erp as erp
+    from app.workers.softone_erp import sync_one
+    await _bridge_state(ctx)
+    try:
+        st = await erp.configure(ctx.tenant_id, company=body.company, branch=body.branch, whouses=body.whouses,
+                                 sync_items=body.sync_items, sync_stock=body.sync_stock, sync_sales=body.sync_sales,
+                                 stock_basis=body.stock_basis, by=ctx.user_id)
+    except erp.ErpError as exc:
+        raise _bridge_fail(exc) from None
+    sync_one.delay(ctx.tenant_id, not st.get("items_last_sync"))
+    return jsonsafe({"bridge": await erp.warehouse_status(ctx.tenant_id), "queued": True})
+
+
+@router.post("/commercial-system/bridge/sync")
+async def bridge_sync(ctx: TenantContext = Depends(require("settings:write"))):
+    from app.workers.softone_erp import sync_one
+    st = await _bridge_state(ctx)
+    if st.get("company") is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail={"error": "not_set_up"})
+    sync_one.delay(ctx.tenant_id, False)
+    return {"ok": True, "queued": True}
 
 
 # ── Ελεύθερες πωλήσεις ───────────────────────────────────────────────────────────────────────

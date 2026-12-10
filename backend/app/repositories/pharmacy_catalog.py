@@ -26,6 +26,19 @@ def is_erp(p: dict | None) -> bool:
     p = p or {}
     return isinstance(p.get("erp_mtrl"), int) or bool(p.get("erp_source"))
 
+
+def stock_owned(p: dict | None) -> bool:
+    """Το ΑΠΟΘΕΜΑ του είδους το ορίζει το εμπορικό πρόγραμμα; Όχι αν ο φαρμακοποιός έκλεισε τον συγχρονισμό
+    αποθέματος στη γέφυρα (`erp_stock_free`) — τότε το διαχειρίζεται ο ίδιος, όπως κάθε άλλο είδος."""
+    return is_erp(p) and not (p or {}).get("erp_stock_free")
+
+
+def erp_owned_fields(p: dict | None) -> frozenset:
+    """Τα κλειδωμένα πεδία ΑΥΤΟΥ του είδους (κενό αν δεν ανήκει σε εμπορικό πρόγραμμα)."""
+    if not is_erp(p):
+        return frozenset()
+    return ERP_OWNED if stock_owned(p) else ERP_OWNED - {"stock_qty"}
+
 #: Είδος που ήρθε από ΕΜΑΣ (έτοιμος κατάλογος / νυχτερινή ενημέρωση / δείγμα). Γράφεται ΜΟΝΟ στη
 #: δημιουργία και δεν αλλάζει ποτέ — ό,τι κι αν κάνει μετά ο φαρμακοποιός στο είδος.
 SEED_ORIGIN = "rxvision"
@@ -395,7 +408,7 @@ class PharmacyCatalogRepository(BaseRepository):
         if is_erp(cur):
             # είδος από το SoftOne ERP του φαρμακείου: όνομα/τιμές/ΦΠΑ/απόθεμα/ενεργό τα ορίζει ΜΟΝΟ το ERP
             # (χειροκίνητη επεξεργασία, εισαγωγή Excel/XML — όλα περνούν από εδώ)
-            for k in ERP_OWNED:
+            for k in erp_owned_fields(cur):
                 doc.pop(k, None)
         if doc.get("source") == "manual":   # αλλαγή από τον ΙΔΙΟ τον φαρμακοποιό = «κίνηση» του είδους
             doc["user_edited_at"] = _now()
@@ -789,7 +802,7 @@ class PharmacyCatalogRepository(BaseRepository):
                                "πρόσθετο για να το χρησιμοποιήσεις."}
         if active is not None and is_erp(await self.find_one({"barcode": str(barcode)})):
             return {"ok": False, "error": "erp_managed",
-                    "message": "Το είδος έρχεται από το SoftOne: ενεργό/ανενεργό ορίζεται εκεί."}
+                    "message": "Το είδος έρχεται από το εμπορικό σου πρόγραμμα: ενεργό/ανενεργό ορίζεται εκεί."}
         if for_sale is not None:
             if for_sale:   # ΚΑΝΟΝΑΣ: για «προς πώληση» ΠΡΕΠΕΙ να έχει Κατηγορία 1
                 p = await self.find_one({"barcode": str(barcode)}) or {}
@@ -808,8 +821,8 @@ class PharmacyCatalogRepository(BaseRepository):
                           cost_cents: int | None = None) -> int | None:
         """Εφαρμόζει κίνηση αποθέματος στο είδος & επιστρέφει το ΝΕΟ stock_qty (None αν δεν υπάρχει)."""
         p = await self.find_one({"barcode": str(barcode)})
-        if not p or p.get("catalog_locked") or is_erp(p):
-            return None   # ERP: το απόθεμα έρχεται ΜΟΝΟ από το SoftOne (Connect κ.λπ. το παραλείπουν)
+        if not p or p.get("catalog_locked") or stock_owned(p):
+            return None   # το απόθεμα έρχεται ΜΟΝΟ από το εμπορικό πρόγραμμα (Connect κ.λπ. το παραλείπουν)
         cur = int(p.get("stock_qty") or 0)
         new = max(0, int(set_to) if set_to is not None else cur + int(delta or 0))
         upd: dict = {"stock_qty": new, "updated_at": _now()}

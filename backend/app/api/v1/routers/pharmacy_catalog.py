@@ -397,8 +397,8 @@ async def stock_move(body: MoveIn, ctx: TenantContext = Depends(require(_PERM, m
     delta = None
     if body.set_to is None:
         delta = body.qty if body.kind == "in" else -body.qty   # in=+ · out/waste/adjust(delta)=−
-    from app.repositories.pharmacy_catalog import is_erp
-    if is_erp(await repo.find_one({"barcode": body.barcode})):
+    from app.repositories.pharmacy_catalog import stock_owned
+    if stock_owned(await repo.find_one({"barcode": body.barcode})):
         # Το απόθεμα του είδους έρχεται από το εμπορικό πρόγραμμα (SoftOne/API)· η κίνηση γίνεται εκεί (όχι δεύτερο απόθεμα εδώ).
         raise HTTPException(status.HTTP_409_CONFLICT, detail={"error": "erp_managed"})
     new_stock = await repo.apply_stock(body.barcode, delta=delta, set_to=body.set_to,

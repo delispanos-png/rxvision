@@ -1988,23 +1988,17 @@ class ErpConnIn(BaseModel):
     password: str | None = Field(None, max_length=200)   # κενό στην ενημέρωση = κράτα τον υπάρχοντα
     app_id: str = Field(..., max_length=20)
     refid: str = Field(..., max_length=20)
-    setup_company: int
-    setup_branch: int
+    # Προαιρετικά (10/12/2026): εταιρεία/υποκατάστημα τα διαλέγει ο φαρμακοποιός στη ρύθμιση της γέφυρας.
+    setup_company: int | None = None
+    setup_branch: int | None = None
 
 
 class ErpLinkIn(BaseModel):
     connection_id: str = Field(..., max_length=40)
-    company: int
-    branch: int
-    whouse: int
 
 
 class ErpEnabledIn(BaseModel):
     enabled: bool
-
-
-class ErpParamsIn(BaseModel):
-    connection_id: str = Field(..., max_length=40)
 
 
 def _erp_fail(exc) -> HTTPException:
@@ -2085,35 +2079,21 @@ async def erp_tenant_status(tenant_id: str, _: PlatformContext = Depends(get_pla
     return jsonsafe({"state": await erp.state(tenant_id), "connections": conns})
 
 
-@router.post("/tenants/{tenant_id}/softone-erp/params")
-async def erp_tenant_params(tenant_id: str, body: ErpParamsIn, _: PlatformContext = Depends(get_platform_admin)):
-    """Εταιρείες → υποκαταστήματα/αποθήκες του ERP, για τις τρεις επιλογές."""
-    from app.services import softone_erp as erp
-    await _gr_tenant(tenant_id)
-    try:
-        return jsonsafe(await erp.get_params(body.connection_id))
-    except erp.ErpError as exc:
-        raise _erp_fail(exc) from None
-
-
 @router.put("/tenants/{tenant_id}/softone-erp")
 async def erp_tenant_link(tenant_id: str, body: ErpLinkIn, ctx: PlatformContext = Depends(get_platform_admin)):
-    """Αποθήκευση επιλογής + πλήρης πρώτη λήψη στο παρασκήνιο."""
+    """ΑΝΑΘΕΣΗ εγκατάστασης ERP στο φαρμακείο. Τι συγχρονίζεται (εταιρεία, αποθήκες, είδη/απόθεμα/πωλήσεις) το
+    ρυθμίζει ο ΦΑΡΜΑΚΟΠΟΙΟΣ από τις Ρυθμίσεις → Εμπορικό πρόγραμμα (απόφαση ιδιοκτήτη 10/12/2026)."""
+    from app.services import commercial_systems as cs
     from app.services import softone_erp as erp
-    from app.workers.softone_erp import sync_one
     await _gr_tenant(tenant_id)
     try:
-        st = await erp.link(tenant_id, connection_id=body.connection_id, company=body.company,
-                            branch=body.branch, whouse=body.whouse)
+        st = await erp.assign(tenant_id, body.connection_id)
     except erp.ErpError as exc:
         raise _erp_fail(exc) from None
-    await _erp_audit(ctx, "linked", tenant_id=tenant_id, connection_id=body.connection_id,
-                     company=body.company, branch=body.branch, whouse=body.whouse)
-    from app.services import commercial_systems as cs
+    await _erp_audit(ctx, "linked", tenant_id=tenant_id, connection_id=body.connection_id)
     if (await shared_db()["tenants"].find_one({"_id": tenant_id}, {cs.FIELD: 1}) or {}).get(cs.FIELD) is None:
         await cs.set_tenant_system(tenant_id, "softone", by=ctx.email)   # η γέφυρα ⇒ πρόγραμμα SoftOne
-    sync_one.delay(tenant_id, not st.get("items_last_sync"))
-    return jsonsafe({"state": st, "queued": True})
+    return jsonsafe({"state": st})
 
 
 @router.patch("/tenants/{tenant_id}/softone-erp")
@@ -2142,8 +2122,11 @@ async def erp_tenant_sync(tenant_id: str, full: bool = False, _: PlatformContext
     from app.services import softone_erp as erp
     from app.workers.softone_erp import sync_one
     await _gr_tenant(tenant_id)
-    if not (await erp.state(tenant_id)).get("connection_id"):
+    st = await erp.state(tenant_id)
+    if not st.get("connection_id"):
         raise HTTPException(http_status.HTTP_409_CONFLICT, "not_linked")
+    if st.get("company") is None:
+        raise HTTPException(http_status.HTTP_409_CONFLICT, "not_set_up")
     sync_one.delay(tenant_id, full)
     return {"ok": True, "queued": True}
 

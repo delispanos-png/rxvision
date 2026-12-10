@@ -38,9 +38,10 @@ class FakeErp:
 
     def __init__(self, items, stocks=None, sales=None):
         self.items = items
-        self.stocks = stocks if stocks is not None else []
+        self.stocks = stocks                     # None → απόθεμα από τα `stock` των ειδών (ανά αποθήκη)
         self.sales = sales if sales is not None else []
         self.logins = 0
+        self.auths = 0
         self.expire_next = False
         self.fail_on_offset = None
         self.calls: list[tuple[str, dict]] = []
@@ -50,8 +51,14 @@ class FakeErp:
         body = json.loads(req.content)
         path = req.url.path
         if path.endswith("/s1services"):
+            if body.get("service") == "authenticate":
+                self.auths += 1
+                return httpx.Response(200, json={"success": True, "clientID": f"auth-{body['clientID']}"})
             self.logins += 1
-            return httpx.Response(200, json={"success": True, "clientID": f"cid-{self.logins}"})
+            out = {"success": True, "clientID": f"cid-{self.logins}"}
+            if "COMPANY" not in body:            # είσοδος χωρίς εταιρεία → λίστα εταιρειών (objs)
+                out["objs"] = [{"COMPANY": "1001", "BRANCH": "1000", "MODULE": "0", "REFID": "9"}]
+            return httpx.Response(200, json=out)
         fn = path.rsplit("/", 1)[-1]
         self.calls.append((fn, body))
         if self.expire_next:
@@ -60,10 +67,17 @@ class FakeErp:
         if fn == "get_params":
             return httpx.Response(200, json={"success": True, "data": [
                 {"company": 1001, "name": "Φαρμακείο", "branches": [{"branch": 1000, "name": "Κεντρικό"}],
-                 "whouses": [{"whouse": 1000, "name": "Κύρια αποθήκη"}]}]})
+                 "whouses": [{"whouse": 1000, "name": "Κύρια αποθήκη"}, {"whouse": 1001, "name": "Υπόγειο"}]}]})
         if fn == "get_sales" and self.sales is None:
             return httpx.Response(200, json={"success": False, "error": "Unknown function get_sales"})
-        rows = {"get_items": self.items, "get_sales": self.sales}.get(fn, self.stocks)
+        if fn == "get_stocks":
+            w = body.get("whouse")
+            rows = self.stocks if self.stocks is not None else [
+                {"id": i["id"], "whouse": w, **(i.get("stock") or {}), "_changed": i.get("_changed", "")}
+                for i in self.items if i.get("stock")]
+            rows = [r for r in rows if r.get("whouse", w) == w]
+        else:
+            rows = {"get_items": self.items, "get_sales": self.sales}[fn]
         if fn == "get_sales" and body.get("from_date"):
             rows = [r for r in rows if body["from_date"] <= r["trndate"] <= body.get("to_date", "9999")]
         if body.get("timestamp"):
@@ -100,8 +114,9 @@ async def erp(mem, monkeypatch):
     monkeypatch.setattr(e, "PAGE", 2)
     e._SESSIONS.clear()
     c = await e.save_connection({"name": "Test ERP", "domain": "testpharm", "username": "u", "password": "p",
-                                 "app_id": "1", "refid": "9", "setup_company": 1000, "setup_branch": 1000})
-    await e.link(T, connection_id=c["id"], company=1001, branch=1000, whouse=1000)
+                                 "app_id": "1", "refid": "9"})
+    await e.assign(T, c["id"])                                   # admin: ποια εγκατάσταση
+    await e.configure(T, company=1001, branch=1000, whouses=[1000])   # φαρμακοποιός: τι και πώς
     return e, fake
 
 
@@ -110,15 +125,17 @@ async def _prod(db, bc):
 
 
 def test_mapping_cents_barcode_and_available_stock():
-    from app.services.softone_erp import barcodes_of, to_fields
-    it = item(7, code1="", barcodes=["111", "222"], retail_price="3,49",
-               stock={"stock": 1, "reserved": 4, "available": -3})
+    from app.services.softone_erp import barcodes_of, stock_fields, to_fields
+    it = item(7, code1="", barcodes=["111", "222"], retail_price="3,49")
     assert barcodes_of(it) == ("111", ["222"])
     assert barcodes_of({"id": 1, "code": "X9", "barcodes": []}) == ("X9", [])
     f = to_fields(it)
     assert f["price_cents"] == 349 and f["wholesale_cents"] == 210 and f["vat_rate"] == 24
-    assert f["stock_qty"] == 0 and f["erp_stock"]["available"] == -3   # αρνητικό διαθέσιμο → 0
-    assert f["erp_mtrl"] == 7
+    assert f["erp_mtrl"] == 7 and "stock_qty" not in f                 # απόθεμα ΜΟΝΟ από get_stocks
+    neg = stock_fields({"1000": {"stock": 1, "reserved": 4, "available": -3}})
+    assert neg["stock_qty"] == 0 and neg["erp_stock"]["available"] == -3   # αρνητικό διαθέσιμο → 0
+    two = {"1000": {"stock": 10, "reserved": 2, "available": 8}, "1001": {"stock": 5, "reserved": 0, "available": 5}}
+    assert stock_fields(two)["stock_qty"] == 13 and stock_fields(two, "stock")["stock_qty"] == 15
 
 
 def test_domain_is_never_a_free_url():
@@ -138,7 +155,7 @@ async def test_full_sync_pages_and_first_page_server_time(erp, mem):
     assert p["type"] == "parapharmacy" and p["for_sale"] is False
     st = await e.state(T)
     assert st["items_last_sync"] == "2026-12-10 10:00:00"     # της ΠΡΩΤΗΣ σελίδας, όχι της τελευταίας
-    assert st["stocks_last_sync"] == "2026-12-10 10:00:00" and st["stocks_full_at"]
+    assert st["stocks_last_syncs"] == {"1000": "2026-12-10 10:00:00"} and st["stocks_full_at"]
     # σειριακές σελίδες 0 → 2 (PAGE=2)
     assert [b["offset"] for f, b in fake.calls if f == "get_items"] == [0, 2]
 
@@ -247,12 +264,69 @@ async def test_unlink_releases_items(erp, mem):
     assert await PharmacyCatalogRepository(tenant_id=T).apply_stock("5200000000001", delta=2) == 10
 
 
-async def test_link_rejects_unknown_whouse(erp):
+async def test_configure_rejects_unknown_whouse_and_stock_without_items(erp):
     e, fake = erp
-    st = await e.state(T)
     with pytest.raises(e.ErpError) as ex:
-        await e.link(T, connection_id=st["connection_id"], company=1001, branch=1000, whouse=1005)
+        await e.configure(T, company=1001, branch=1000, whouses=[1005])
     assert ex.value.code == "setup_whouse"
+    with pytest.raises(e.ErpError) as ex:
+        await e.configure(T, company=1001, branch=1000, whouses=[1000], sync_items=False, sync_stock=True)
+    assert ex.value.code == "stock_needs_items"
+
+
+async def test_params_without_setup_company_use_login_then_authenticate(erp):
+    e, fake = erp
+    e._SESSIONS.clear()
+    before = fake.auths
+    st = await e.state(T)
+    p = await e.get_params(st["connection_id"])
+    assert p["companies"][0]["company"] == 1001 and fake.auths == before + 1
+
+
+async def test_assigned_but_not_set_up_never_syncs(mem, erp):
+    e, fake = erp
+    await mem["tenants"].insert_one({"_id": "T-NEW", "country": "GR"})
+    st = await e.state(T)
+    await e.assign("T-NEW", st["connection_id"])
+    assert "T-NEW" not in await e.due_tenants()
+    with pytest.raises(e.ErpError) as ex:
+        await e.sync_tenant("T-NEW")
+    assert ex.value.code == "not_set_up"
+
+
+async def test_multiple_warehouses_sum_and_physical_basis(erp, mem):
+    e, fake = erp
+    fake.stocks = [{"id": 1, "whouse": 1000, "stock": 10, "reserved": 2, "available": 8, "_changed": "2026-12-01"},
+                   {"id": 1, "whouse": 1001, "stock": 4, "reserved": 1, "available": 3, "_changed": "2026-12-01"}]
+    await e.configure(T, company=1001, branch=1000, whouses=[1000, 1001])
+    await e.sync_tenant(T)
+    p = await _prod(mem, "5200000000001")
+    assert p["stock_qty"] == 11 and set(p["erp_wh"]) == {"1000", "1001"}
+    await e.configure(T, company=1001, branch=1000, whouses=[1000, 1001], stock_basis="stock")
+    await e.sync_tenant(T)
+    assert (await _prod(mem, "5200000000001"))["stock_qty"] == 14
+    # αφαίρεση αποθήκης → μετρά μόνο η 1000 (η 1001 βγαίνει από το άθροισμα)
+    await e.configure(T, company=1001, branch=1000, whouses=[1000], stock_basis="stock")
+    await e.sync_tenant(T)
+    p = await _prod(mem, "5200000000001")
+    assert p["stock_qty"] == 10 and set(p["erp_wh"]) == {"1000"}
+
+
+async def test_stock_sync_off_gives_stock_back_to_pharmacist(erp, mem):
+    e, fake = erp
+    from app.repositories.pharmacy_catalog import PharmacyCatalogRepository
+    await e.sync_tenant(T)
+    await e.configure(T, company=1001, branch=1000, whouses=[1000], sync_stock=False)
+    repo = PharmacyCatalogRepository(tenant_id=T)
+    assert await repo.apply_stock("5200000000001", delta=2) == 10        # ο φαρμακοποιός κινεί απόθεμα
+    await repo.upsert({"barcode": "5200000000001", "price_cents": 1, "stock_qty": 50, "source": "manual"})
+    p = await _prod(mem, "5200000000001")
+    assert p["stock_qty"] == 50 and p["price_cents"] == 350               # τιμή ακόμη του ERP
+    fake.calls.clear()
+    await e.sync_tenant(T)
+    assert not [f for f, _ in fake.calls if f == "get_stocks"]
+    await e.configure(T, company=1001, branch=1000, whouses=[1000], sync_stock=True)
+    assert await repo.apply_stock("5200000000001", delta=2) is None
 
 
 async def test_password_never_returned(erp):

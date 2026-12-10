@@ -449,7 +449,6 @@ _ADMIN: dict[tuple[str, str], str] = {
     ("DELETE", "/softone-erp/connections/{conn_id}"): "integrations:write",
     ("POST", "/softone-erp/connections/{conn_id}/test"): "integrations:test",
     ("GET", "/tenants/{tenant_id}/softone-erp"): "tenants:credentials",
-    ("POST", "/tenants/{tenant_id}/softone-erp/params"): "tenants:credentials",
     ("PUT", "/tenants/{tenant_id}/softone-erp"): "tenants:credentials",
     ("PATCH", "/tenants/{tenant_id}/softone-erp"): "tenants:credentials",
     ("DELETE", "/tenants/{tenant_id}/softone-erp"): "tenants:credentials",
