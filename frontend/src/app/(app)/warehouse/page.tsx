@@ -223,7 +223,7 @@ export default function WarehousePage() {
       );
     } },
     { key: "stock", header: t("Απόθεμα", "Stock"), align: "right", sortValue: (r) => r.stock_qty, render: (r) => {
-      const lowS = r.stock_qty <= (r.min_stock ?? 0);
+      const lowS = (r.min_stock ?? 0) > 0 && r.stock_qty <= (r.min_stock ?? 0);  // χωρίς σημείο αναπαραγγελίας = όχι «χαμηλό»
       return <span className={`inline-flex items-center gap-1 font-semibold ${lowS ? "text-amber-600" : "text-slate-700 dark:text-slate-200"}`}>{lowS && <AlertTriangle className="h-3 w-3" />}{fmtNum(r.stock_qty)}<span className="text-[10px] font-normal text-slate-400">/{r.min_stock ?? 0}</span></span>;
     } },
     { key: "cost", header: t("Κόστος", "Cost"), align: "right", sortValue: (r) => r.wholesale_cents ?? 0, render: (r) => r.wholesale_cents ? fmtEur(r.wholesale_cents) : "—" },

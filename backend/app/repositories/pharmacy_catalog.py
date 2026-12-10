@@ -538,10 +538,11 @@ class PharmacyCatalogRepository(BaseRepository):
         elif stock == "in":
             query["stock_qty"] = {"$gt": 0}
         if low_stock or stock == "low":
-            query["$expr"] = {"$lte": ["$stock_qty", {"$ifNull": ["$min_stock", 0]}]}
+            query["min_stock"] = {"$gt": 0}       # ίδιος κανόνας με το KPI και το focus «reorder»
+            query["$expr"] = {"$lte": [{"$ifNull": ["$stock_qty", 0]}, "$min_stock"]}
         if expiring:
             cutoff = (_now() + timedelta(days=self.NEAR_EXPIRY_DAYS)).date().isoformat()
-            query["expiry"] = {"$ne": None, "$lte": cutoff}
+            query["expiry"] = {"$ne": None, "$gt": "", "$lte": cutoff}
         return query
 
     async def bulk_preview(self, filters: dict) -> dict:
@@ -801,8 +802,16 @@ class PharmacyCatalogRepository(BaseRepository):
             "for_sale": {"$sum": {"$cond": [{"$eq": ["$for_sale", True]}, 1, 0]}},
             "units": {"$sum": {"$ifNull": ["$stock_qty", 0]}},
             "value_cents": {"$sum": {"$multiply": [{"$ifNull": ["$stock_qty", 0]}, {"$ifNull": ["$wholesale_cents", 0]}]}},
-            "low": {"$sum": {"$cond": [{"$lte": ["$stock_qty", {"$ifNull": ["$min_stock", 0]}]}, 1, 0]}},
-            "expiring": {"$sum": {"$cond": [{"$and": [{"$ne": ["$expiry", None]}, {"$lte": ["$expiry", cutoff]}]}, 1, 0]}},
+            # Χαμηλό = ΜΟΝΟ όσα έχουν σημείο αναπαραγγελίας (ίδιος κανόνας με focus «reorder»).
+            # Πριν: min_stock απόν → 0 → κάθε εξαντλημένο μετρούσε «χαμηλό» (55.217/58.372, 10/12/2026).
+            "low": {"$sum": {"$cond": [{"$and": [
+                {"$gt": [{"$ifNull": ["$min_stock", 0]}, 0]},
+                {"$lte": [{"$ifNull": ["$stock_qty", 0]}, "$min_stock"]}]}, 1, 0]}},
+            # Λήγοντα = ΜΟΝΟ με πραγματική ημερομηνία. Στο aggregation το ΑΠΟΝ πεδίο ≠ null και
+            # ταξινομείται κάτω από κάθε string → μετρούσε ΟΛΑ τα είδη χωρίς λήξη (10/12/2026).
+            "expiring": {"$sum": {"$cond": [{"$and": [
+                {"$gt": ["$expiry", ""]},          # απόν/null/"" → false (ταξινόμηση BSON)
+                {"$lte": ["$expiry", cutoff]}]}, 1, 0]}},
         }}])
         s = rows[0] if rows else {}
         return {k: int(s.get(k, 0) or 0) for k in ("skus", "active", "for_sale", "units", "value_cents", "low", "expiring")}
