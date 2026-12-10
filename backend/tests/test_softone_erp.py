@@ -521,3 +521,72 @@ async def test_hdika_rx_prices_never_override_the_erp_but_flag_the_difference(er
                                               {"$set": {"price_cents": 410}})
     await apply_rx_prices(mem)
     assert (await _prod(mem, "5200000000001"))["hdika_price_cents"] is None
+
+
+# ── πλήρης λήψη που δεν χωρά σε έναν κύκλο (10/12/2026: 44.807 είδη, ~55′, όριο 25′) ────────────
+async def test_full_items_and_stock_resume_from_the_same_page_across_cycles(erp, mem, monkeypatch):
+    e, fake = erp
+    from datetime import timedelta
+    fake.items = [item(i) for i in range(1, 6)]                     # 5 είδη, PAGE=2 → σελίδες 0, 2, 4
+    past = e._now() - timedelta(seconds=1)                          # ο χρόνος «τελείωσε» μετά από 1 σελίδα
+    r = await e.sync_tenant(T, deadline=past)
+    assert r["ok"] and r["paused"] == "items" and r["stocks"] is None
+    st = await e.state(T)
+    assert st["items_full_progress"]["offset"] == 2 and not st.get("items_last_sync")
+    fake.calls.clear()
+    r = await e.sync_tenant(T, deadline=past)                       # συνεχίζει — ΔΕΝ ξαναρχίζει από 0
+    assert [b["offset"] for f, b in fake.calls if f == "get_items"] == [2]
+    fake.calls.clear()
+    r = await e.sync_tenant(T, deadline=past)
+    assert [b["offset"] for f, b in fake.calls if f == "get_items"] == [4]
+    st = await e.state(T)
+    assert st["items_last_sync"] == "2026-12-10 10:00:00" and not st.get("items_full_progress")
+    assert await mem["pharmacy_products"].count_documents({"tenant_id": T, "erp_mtrl": {"$exists": True}}) == 5
+    assert r["paused"] == "stocks"                                  # το απόθεμα ξεκίνησε, 1 σελίδα
+    assert (await e.state(T))["stocks_full_progress"]["1000"]["offset"] == 2
+    fake.calls.clear()
+    r = await e.sync_tenant(T)                                      # χρόνος αρκετός → ολοκληρώνεται
+    assert [b["offset"] for f, b in fake.calls if f == "get_stocks"] == [2, 4]
+    st = await e.state(T)
+    assert st["stocks_last_syncs"] == {"1000": "2026-12-10 10:00:00"} and st["stocks_full_at"]
+    assert not st.get("stocks_full_progress") and "paused" not in r
+    assert (await _prod(mem, "5200000000005"))["stock_qty"] == 8
+
+
+async def test_resumed_full_pass_deactivates_only_items_missing_from_the_whole_pass(erp, mem):
+    e, fake = erp
+    from datetime import timedelta
+    fake.items = [item(i) for i in range(1, 6)]
+    await e.sync_tenant(T)
+    fake.items = [item(i) for i in range(1, 5)]                     # το 5 έφυγε από το ERP
+    past = e._now() - timedelta(seconds=1)
+    await e.sync_tenant(T, full=True, deadline=past)                # σελίδα 0 (είδη 1, 2)
+    assert (await _prod(mem, "5200000000003"))["active"] is True    # καμία απενεργοποίηση στη μέση
+    await e.sync_tenant(T)                                          # σελίδα 2 → τέλος
+    assert (await _prod(mem, "5200000000005"))["active"] is False
+    assert all([(await _prod(mem, f"52000000000{i:02d}"))["active"] for i in range(1, 5)])
+
+
+async def test_interrupted_run_is_recorded_never_silent(erp, mem, monkeypatch):
+    e, fake = erp
+
+    class SoftTimeLimitExceeded(Exception):
+        pass
+
+    async def boom(*a, **k):
+        raise SoftTimeLimitExceeded()
+    monkeypatch.setattr(e, "sync_items", boom)
+    with pytest.raises(SoftTimeLimitExceeded):
+        await e.sync_tenant(T)
+    st = await e.state(T)
+    assert st["last_result"] == {"ok": False, "error": "timeout", "detail": "SoftTimeLimitExceeded"}
+    assert st["running_since"] is None
+
+
+async def test_longest_waiting_pharmacy_goes_first(erp, mem):
+    e, fake = erp
+    from datetime import datetime, timezone
+    await mem["tenants"].insert_one({"_id": "T-OTHER", "softone_erp": {
+        "enabled": True, "connection_id": "x", "company": 1, "last_run_at": datetime(2026, 1, 1, tzinfo=timezone.utc)}})
+    await e._set_state(T, {"last_run_at": datetime(2026, 12, 10, tzinfo=timezone.utc)})
+    assert await e.due_tenants() == ["T-OTHER", T]

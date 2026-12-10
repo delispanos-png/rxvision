@@ -45,6 +45,10 @@ STATE = "softone_erp"            # υπο-έγγραφο στο tenants
 PAGE = 1000                      # μέγιστο του API
 TIMEOUT = 90
 LOCK_TTL = 1800                  # κλειδαριά ανά σύνδεση ERP (μία δουλειά τη φορά)
+#: Χρόνος ανά κύκλο (ΟΛΑ τα φαρμακεία μαζί), κάτω από το όριο της εργασίας (25′) και την κλειδαριά (30′).
+#: Πλήρης λήψη που δεν χωρά σταματά ΗΠΙΑ, με την πρόοδο αποθηκευμένη, και συνεχίζει στον επόμενο κύκλο.
+#: (10/12/2026: το πρώτο πλήρες απόθεμα 44.807 ειδών θέλει ~55′ — κοβόταν στα 25′ και ξανάρχιζε από την αρχή.)
+CYCLE_BUDGET_S = 20 * 60
 _DOMAIN_RX = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 ORIGIN = "softone"
 
@@ -278,7 +282,16 @@ def _name_of(rows: list[dict], key: str, val: int) -> str | None:
 
 
 _RESET = {"items_last_sync": None, "stocks_last_syncs": None, "stocks_full_at": None,
+          "items_full_progress": None, "stocks_full_progress": None,
           "sales_last_sync": None, "sales_backfill_next": None, "sales_backfill_started": None}
+
+
+class _Paused(Exception):
+    """Ο χρόνος του κύκλου τελείωσε στη μέση πλήρους λήψης· η πρόοδος είναι ήδη αποθηκευμένη."""
+
+
+def _time_up(deadline: datetime | None) -> bool:
+    return deadline is not None and _now() >= deadline
 STOCK_BASIS = ("available", "stock")
 
 
@@ -378,9 +391,16 @@ async def set_enabled(tenant_id: str, enabled: bool) -> None:
 
 
 async def due_tenants() -> list[str]:
-    return [t["_id"] async for t in shared_db()["tenants"].find(
+    """Όποιο περιμένει περισσότερο, πρώτο: ένα μεγάλο φαρμακείο δεν «τρώει» ποτέ τον κύκλο των άλλων."""
+    rows = [t async for t in shared_db()["tenants"].find(
         {f"{STATE}.enabled": True, f"{STATE}.connection_id": {"$exists": True},
-         f"{STATE}.company": {"$exists": True}}, {"_id": 1})]
+         f"{STATE}.company": {"$exists": True}}, {"_id": 1, f"{STATE}.last_run_at": 1})]
+    floor = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+    def last(t: dict) -> datetime:
+        v = (t.get(STATE) or {}).get("last_run_at") or floor
+        return v if v.tzinfo else v.replace(tzinfo=timezone.utc)
+    return [t["_id"] for t in sorted(rows, key=last)]
 
 
 # ── είδος ERP → pharmacy_products ─────────────────────────────────────────────────────────────
@@ -450,7 +470,8 @@ def to_fields(it: dict) -> dict:
     return out
 
 
-async def apply_items(tenant_id: str, rows: list[dict], *, stock_owned: bool = True) -> dict:
+async def apply_items(tenant_id: str, rows: list[dict], *, stock_owned: bool = True,
+                      seen_at: datetime | None = None) -> dict:
     """Upsert μιας σελίδας ειδών. Ταίριασμα: `erp_mtrl` → αλλιώς barcode (κύριο/εναλλακτικό) ενός
     υπάρχοντος είδους που ΔΕΝ ανήκει ήδη σε άλλο είδος του ERP (τότε: σύγκρουση, παραλείπεται)."""
     from app.repositories.pharmacy_catalog import PharmacyCatalogRepository
@@ -478,6 +499,8 @@ async def apply_items(tenant_id: str, rows: list[dict], *, stock_owned: bool = T
             stats["skipped"] += 1
             continue
         fields = to_fields(it)
+        if seen_at is not None:
+            fields["erp_seen_at"] = seen_at     # «ήρθε σε αυτό το πλήρες πέρασμα» (βλ. sync_items)
         cur = by_mtrl.get(mtrl) or next((by_bc[b] for b in [primary, *alts] if b in by_bc), None)
         if cur is not None:
             owner = cur.get("erp_mtrl")
@@ -542,9 +565,12 @@ async def apply_stocks(tenant_id: str, rows: list[dict], *, whouse: int, whouses
 
 
 # ── συγχρονισμός ─────────────────────────────────────────────────────────────────────────────
-async def _pages(client, conn, st: dict, fn: str, body: dict, on_page) -> str | None:
-    """Όλες οι σελίδες, σειριακά. Επιστρέφει το `server_time` της ΠΡΩΤΗΣ σελίδας."""
-    offset, started = 0, None
+async def _pages(client, conn, st: dict, fn: str, body: dict, on_page, *, offset: int = 0,
+                 on_progress=None, deadline: datetime | None = None) -> str | None:
+    """Όλες οι σελίδες, σειριακά. Επιστρέφει το `server_time` της ΠΡΩΤΗΣ σελίδας (αυτής της κλήσης).
+    `on_progress(next_offset, started)`: μετά από ΚΑΘΕ σελίδα (συνέχεια μετά από διακοπή)· `deadline`: αν
+    τελειώσει ο χρόνος ενώ υπάρχουν κι άλλες σελίδες → `_Paused` (η πρόοδος έχει ήδη γραφτεί)."""
+    started = None
     while True:
         r = await call(client, conn, int(st["company"]), int(st["branch"]), fn,
                        {**body, "company": int(st["company"]), "offset": offset, "limit": PAGE})
@@ -557,53 +583,102 @@ async def _pages(client, conn, st: dict, fn: str, body: dict, on_page) -> str | 
         if nxt <= offset:                # φρένο: ποτέ ατέρμονος βρόχος σε λάθος offset
             raise ErpError("erp", f"offset did not advance ({offset}→{nxt})")
         offset = nxt
+        if on_progress is not None:
+            await on_progress(offset, started)
+        if _time_up(deadline):
+            raise _Paused()
 
 
-async def sync_items(tenant_id: str, client: httpx.AsyncClient, conn: dict, st: dict, *, full: bool) -> dict:
+async def sync_items(tenant_id: str, client: httpx.AsyncClient, conn: dict, st: dict, *, full: bool,
+                     deadline: datetime | None = None) -> dict:
+    """Είδη. Πλήρης λήψη = ΣΥΝΕΧΙΖΕΤΑΙ από σελίδα σε σελίδα (`items_full_progress`), ακόμη κι αν κοπεί·
+    ποια είδη ήρθαν σε αυτό το πέρασμα το ξέρουμε από το `erp_seen_at` (όχι από μνήμη που χάνεται)."""
     from app.repositories.pharmacy_catalog import PharmacyCatalogRepository
-    since = None if full else st.get("items_last_sync")
+    prog = st.get("items_full_progress") or None
+    since = None if (full or prog) else st.get("items_last_sync")
     tot = {"added": 0, "updated": 0, "conflicts": 0, "skipped": 0, "fetched": 0}
-    seen: set[int] = set()
+    if not since and not prog:          # ΝΕΟ πλήρες πέρασμα
+        prog = {"offset": 0, "started": None, "pass_at": _now(), "fetched": 0}
+        await _set_state(tenant_id, {"items_full_progress": prog})
+    pass_at = prog["pass_at"] if prog else None
 
     async def page(rows: list[dict]) -> None:
         tot["fetched"] += len(rows)
-        seen.update(int(r["id"]) for r in rows if r.get("id") is not None)
-        for k, v in (await apply_items(tenant_id, rows, stock_owned=bool(st.get("sync_stock", True)))).items():
+        for k, v in (await apply_items(tenant_id, rows, stock_owned=bool(st.get("sync_stock", True)),
+                                       seen_at=pass_at)).items():
             tot[k] += v
+
+    before = int(prog.get("fetched") or 0) if prog else 0      # είδη από προηγούμενους κύκλους του περάσματος
+
+    async def progress(offset: int, started: str | None) -> None:
+        prog.update(offset=offset, fetched=before + tot["fetched"], started=prog.get("started") or started)
+        await _set_state(tenant_id, {"items_full_progress": prog})
 
     # Απόθεμα ΠΑΝΤΑ από τη get_stocks ανά αποθήκη (πολλές αποθήκες → άθροισμα), όχι από τα είδη.
     body = {"stock": False, "whouse": whouses_of(st)[0], **({"timestamp": since} if since else {})}
-    started = await _pages(client, conn, st, "get_items", body, page)
-    if not since and seen:
-        # Πλήρης λίστα = όλα τα ενεργά. Ό,τι είχαμε από το ERP και δεν ήρθε, απενεργοποιήθηκε όσο λείπαμε.
-        # (Άδεια λίστα δεν απενεργοποιεί ΤΙΠΟΤΑ: είναι πιθανότερα λάθος ρύθμισης παρά «όλα σβήστηκαν».)
-        res = await PharmacyCatalogRepository(tenant_id=tenant_id).update_many(
-            {"erp_mtrl": {"$type": "int", "$nin": sorted(seen)}, "active": {"$ne": False}},
+    if since:
+        started = await _pages(client, conn, st, "get_items", body, page)
+        await _set_state(tenant_id, {"items_last_sync": started})
+        return {**tot, "full": False}
+    started = await _pages(client, conn, st, "get_items", body, page, offset=int(prog["offset"]),
+                           on_progress=progress, deadline=deadline)
+    if before + tot["fetched"]:
+        # Πλήρης λίστα = όλα τα ενεργά. Ό,τι είχαμε από το ERP και δεν ήρθε σε ΑΥΤΟ το πέρασμα,
+        # απενεργοποιήθηκε όσο λείπαμε. (Άδεια λίστα δεν απενεργοποιεί ΤΙΠΟΤΑ: πιθανότερα λάθος ρύθμισης.)
+        repo = PharmacyCatalogRepository(tenant_id=tenant_id)
+        res = await repo.update_many(
+            {"erp_mtrl": {"$type": "int"}, "active": {"$ne": False},
+             "$or": [{"erp_seen_at": {"$exists": False}}, {"erp_seen_at": {"$lt": pass_at}}]},
             {"$set": {"active": False, "updated_at": _now()}})
         tot["deactivated"] = getattr(res, "modified_count", 0)
         # ΜΙΑ ΠΗΓΗ ΑΛΗΘΕΙΑΣ: ό,τι δεν υπάρχει στο ERP (Profarm/χειροκίνητα/XML) αποσύρεται — αναστρέψιμα.
         from app.services.commercial_systems import retire_foreign_items
         tot["retired"] = await retire_foreign_items(tenant_id)
-    await _set_state(tenant_id, {"items_last_sync": started})
-    return {**tot, "full": not since}
+    # Ο δρομέας = ώρα του ERP στην ΑΡΧΗ του περάσματος: ό,τι άλλαξε όσο διαρκούσε, ξανάρχεται.
+    await _set_state(tenant_id, {"items_last_sync": prog.get("started") or started, "items_full_progress": None})
+    return {**tot, "full": True}
 
 
-async def sync_stocks(tenant_id: str, client: httpx.AsyncClient, conn: dict, st: dict, *, full: bool) -> dict:
-    """Κάθε επιλεγμένη αποθήκη με δικό της `timestamp` (`stocks_last_syncs[<whouse>]`)."""
+async def sync_stocks(tenant_id: str, client: httpx.AsyncClient, conn: dict, st: dict, *, full: bool,
+                      deadline: datetime | None = None) -> dict:
+    """Κάθε επιλεγμένη αποθήκη με δικό της `timestamp` (`stocks_last_syncs[<whouse>]`). Πλήρης λήψη ανά
+    αποθήκη ΣΥΝΕΧΙΖΕΤΑΙ από σελίδα σε σελίδα (`stocks_full_progress[<whouse>]`) — ποτέ ξανά από την αρχή."""
     whs = whouses_of(st)
     basis = st.get("stock_basis") or "available"
     cursors = dict(st.get("stocks_last_syncs") or {})
+    progs = dict(st.get("stocks_full_progress") or {})
+    if full and not progs:              # ΝΕΟ πλήρες πέρασμα σε όλες τις αποθήκες
+        progs = {str(w): {"offset": 0, "started": None} for w in whs}
+        await _set_state(tenant_id, {"stocks_full_progress": progs})
+    full = full or bool(progs)          # συνέχεια πλήρους περάσματος που ξεκίνησε σε προηγούμενο κύκλο
     tot = {"fetched": 0, "matched": 0}
     for w in whs:
-        since = None if full else cursors.get(str(w))
+        prog = progs.get(str(w))
+        if prog is None and str(w) not in cursors:     # αποθήκη χωρίς δρομέα → πλήρης
+            prog = progs[str(w)] = {"offset": 0, "started": None}
 
         async def page(rows: list[dict], w: int = w) -> None:
             tot["fetched"] += len(rows)
             tot["matched"] += await apply_stocks(tenant_id, rows, whouse=w, whouses=whs, basis=basis)
 
-        body = {"whouse": w, **({"timestamp": since} if since else {})}
-        cursors[str(w)] = await _pages(client, conn, st, "get_stocks", body, page)
-        await _set_state(tenant_id, {"stocks_last_syncs": cursors})
+        if prog is None:                # μόνο ό,τι άλλαξε
+            cursors[str(w)] = await _pages(client, conn, st, "get_stocks",
+                                           {"whouse": w, "timestamp": cursors[str(w)]}, page)
+            await _set_state(tenant_id, {"stocks_last_syncs": cursors})
+            continue
+
+        async def progress(offset: int, started: str | None, w: int = w) -> None:
+            p = progs[str(w)]
+            p["offset"], p["started"] = offset, p.get("started") or started
+            await _set_state(tenant_id, {"stocks_full_progress": progs})
+
+        started = await _pages(client, conn, st, "get_stocks", {"whouse": w}, page, offset=int(prog["offset"]),
+                               on_progress=progress, deadline=deadline)
+        cursors[str(w)] = progs[str(w)].get("started") or started
+        del progs[str(w)]
+        await _set_state(tenant_id, {"stocks_last_syncs": cursors, "stocks_full_progress": progs or None})
+        if _time_up(deadline) and w != whs[-1]:
+            raise _Paused()
     if full:
         await _set_state(tenant_id, {"stocks_full_at": _now()})
     return {**tot, "full": full}
@@ -764,9 +839,11 @@ async def _sales_safe(tenant_id: str, client: httpx.AsyncClient, conn: dict, *, 
 
 
 async def sync_tenant(tenant_id: str, *, full: bool = False, full_stock: bool = False,
-                      nightly: bool = False) -> dict:
+                      nightly: bool = False, deadline: datetime | None = None) -> dict:
     """Ένας κύκλος για ένα φαρμακείο, ΟΠΩΣ το ρύθμισε ο φαρμακοποιός: είδη → απόθεμα (ανά αποθήκη) → πωλήσεις.
-    Μία δουλειά ανά ERP τη φορά."""
+    Μία δουλειά ανά ERP τη φορά. `deadline`: πλήρης λήψη που δεν χωρά σταματά ήπια (`paused`) και
+    συνεχίζει από την ίδια σελίδα στον επόμενο κύκλο."""
+    deadline = deadline or _now() + timedelta(seconds=CYCLE_BUDGET_S)
     from app.core import shared_cache
     st = await state(tenant_id)
     if not st.get("connection_id"):
@@ -782,23 +859,40 @@ async def sync_tenant(tenant_id: str, *, full: bool = False, full_stock: bool = 
     started = _now()
     await _set_state(tenant_id, {"running_since": started})
     try:
+        items = stocks = sales = None
+        paused = None
         async with httpx.AsyncClient(timeout=TIMEOUT) as client:
-            items = stocks = sales = None
-            if st.get("sync_items", True):
-                items = await sync_items(tenant_id, client, conn, st, full=full)
-                st = await state(tenant_id)
-            if st.get("sync_items", True) and st.get("sync_stock", True):
-                stocks = await sync_stocks(tenant_id, client, conn, st,
-                                           full=full or full_stock or not st.get("stocks_last_syncs"))
-            if st.get("sync_sales", True):
+            try:
+                if st.get("sync_items", True):
+                    paused = "items"
+                    items = await sync_items(tenant_id, client, conn, st, full=full, deadline=deadline)
+                    st = await state(tenant_id)
+                if st.get("sync_items", True) and st.get("sync_stock", True):
+                    paused = "stocks"
+                    stocks = await sync_stocks(tenant_id, client, conn, st, deadline=deadline,
+                                               full=full or full_stock or not st.get("stocks_last_syncs"))
+                paused = None
+            except _Paused:
+                pass                         # πρόοδος αποθηκευμένη· συνέχεια στον επόμενο κύκλο
+            if st.get("sync_sales", True) and not paused and not _time_up(deadline):
                 sales = await _sales_safe(tenant_id, client, conn, nightly=nightly)
-        res = {"ok": True, "items": items, "stocks": stocks, "sales": sales}
+        res = {"ok": True, "items": items, "stocks": stocks, "sales": sales,
+               **({"paused": paused} if paused else {})}
         await _set_state(tenant_id, {"last_ok_at": started, "last_run_at": started, "last_result": res,
                                      "running_since": None})
         return res
     except ErpError as exc:
         res = {"ok": False, "error": exc.code, "detail": exc.detail}
         await _set_state(tenant_id, {"last_run_at": started, "last_result": res, "running_since": None})
+        raise
+    except BaseException as exc:
+        # Διακοπή από το όριο της εργασίας ή απρόσμενο σφάλμα: ΠΟΤΕ σιωπηλά — φαίνεται στο adminpanel.
+        code = "timeout" if type(exc).__name__ in ("SoftTimeLimitExceeded", "CancelledError") else "internal"
+        res = {"ok": False, "error": code, "detail": type(exc).__name__}
+        try:
+            await _set_state(tenant_id, {"last_run_at": started, "last_result": res, "running_since": None})
+        except BaseException:  # noqa: BLE001 — η καταγραφή δεν κρύβει ποτέ το αρχικό σφάλμα
+            pass
         raise
     finally:
         await shared_cache.release(lock)
@@ -817,11 +911,17 @@ def needs_full_stock(st: dict, now: datetime | None = None) -> bool:
 async def sync_all(*, nightly: bool = False) -> dict:
     """Όλα τα συνδεδεμένα φαρμακεία, σειριακά (ένα δεν ρίχνει τα υπόλοιπα)."""
     out: dict[str, Any] = {}
+    deadline = _now() + timedelta(seconds=CYCLE_BUDGET_S)    # ΚΟΙΝΟΣ χρόνος για όλα τα φαρμακεία του κύκλου
     for tid in await due_tenants():
+        if _time_up(deadline):
+            out[tid] = {"ok": False, "error": "next_cycle"}       # πρώτο στη σειρά στον επόμενο κύκλο
+            continue
         try:
             st = await state(tid)
-            r = await sync_tenant(tid, full_stock=nightly and needs_full_stock(st), nightly=nightly)
-            out[tid] = {"items": r["items"].get("fetched"), "stocks": r["stocks"].get("fetched")}
+            r = await sync_tenant(tid, full_stock=nightly and needs_full_stock(st), nightly=nightly,
+                                  deadline=deadline)
+            out[tid] = {"items": (r["items"] or {}).get("fetched"), "stocks": (r["stocks"] or {}).get("fetched"),
+                        **({"paused": r["paused"]} if r.get("paused") else {})}
         except ErpError as exc:
             out[tid] = {"ok": False, "error": exc.code}
         except Exception as exc:  # noqa: BLE001
@@ -844,4 +944,6 @@ async def warehouse_status(tenant_id: str) -> dict | None:
             "sync_sales": st.get("sync_sales", True), "stock_basis": st.get("stock_basis", "available"),
             "configured_at": st.get("configured_at"),
             "last_ok_at": st.get("last_ok_at"), "last_run_at": st.get("last_run_at"),
-            "running": bool(st.get("running_since")), "ok": r.get("ok", None), "error": r.get("error")}
+            "running": bool(st.get("running_since")), "ok": r.get("ok", None), "error": r.get("error"),
+            # πρώτη/πλήρης λήψη σε εξέλιξη (συνεχίζεται κάθε 5′ από όπου σταμάτησε)
+            "full_in_progress": bool(st.get("items_full_progress") or st.get("stocks_full_progress"))}
